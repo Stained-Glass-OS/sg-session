@@ -1,3 +1,22 @@
+sg-session (0.1.0-311) unstable; urgency=medium
+
+  * Settings leftovers (settings2, ledger i1122, i1123, i1118):
+    - Power & sleep "On battery power" timers: sg-settingsctl power
+      --screen-dc/--sleep-dc; the idle timers follow the power source
+      (/sys/class/power_supply), and on a laptop a session helper
+      (power-follow) switches them when it is plugged in or unplugged. Never
+      set, the plugged-in ones (nothing changes for anyone). The POWER line
+      gains screen_dc, sleep_dc, battery and on-battery.
+    - The primary mouse button for every program: sg-settingsctl input
+      left-handed yes|no (input.conf left_handed, the compositor's libinput
+      left-handed mode, sg-compositor 0.2.0+sg88).
+    - The sound scheme's sounds, our own (sounds/make-scheme-sounds.py):
+      /usr/share/sounds/stained-glass/scheme/*.wav, which sg-shell's machine
+      scheme names (Control Panel > Sound > Sounds).
+    test/settingsctl-test.py: 4 new checks (mutant SG_MUTANT_POWER_DC_IGNORED).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 15:29:49 -0800
+
 sg-session (0.1.0-310) unstable; urgency=medium
 
   * Storage Sense's Recycle Bin half (settings1, ledger i1115): sg-settingsctl

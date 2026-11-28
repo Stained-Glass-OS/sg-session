@@ -83,6 +83,8 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal
 	python3 sounds/make-chime.py $(DESTDIR)$(PREFIX)/share/sounds/stained-glass/volume-change.wav
 	@# the device sounds, made here too (sounds/make-device-sounds.py): a USB device in or out
 	python3 sounds/make-device-sounds.py $(DESTDIR)$(PREFIX)/share/sounds/stained-glass
+	@# the sound scheme Windows programs' system sounds play (sounds/make-scheme-sounds.py)
+	python3 sounds/make-scheme-sounds.py $(DESTDIR)$(PREFIX)/share/sounds/stained-glass/scheme
 	@# Voice typing: the engine (sgspeech.py) and its command. The model ships as the
 	@# package sg-speech-model-parakeet (sg-image builds it into the image); a machine
 	@# without it downloads the model through sg-speechd on first use.

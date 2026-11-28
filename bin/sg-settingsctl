@@ -74,7 +74,8 @@
 #       RESTORED <name>\tmode|scale\t<value>
 #   sg-settingsctl nightlight [on|off] [--temp K]
 #       NIGHTLIGHT on|off\t<K>\t<available yes|no>\t<running yes|no>
-#   sg-settingsctl power [--screen MIN] [--sleep MIN]         (0 = never)
+#   sg-settingsctl power [--screen MIN] [--sleep MIN] [--screen-dc MIN] [--sleep-dc MIN]   (0 = never;
+#                                                  -dc: on battery, as Windows' "On battery power")
 #       POWER <screen min>\t<sleep min>\t<available yes|no>\t<running yes|no>
 #   sg-settingsctl sleep-caps
 #       CAN suspend|hibernate <logind: yes|no|challenge|na>
@@ -124,6 +125,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 EXIT = {"invalid": 2, "unsupported": 4, "notfound": 5, "failed": 1}
 
@@ -1286,6 +1288,62 @@ def power_state(c):
     return int(p.get("screen", 10)), int(p.get("sleep", 0))
 
 
+def power_state_dc(c):
+    """On battery: Windows' "On battery power" timers. Never set, the plugged-in ones."""
+    p = c.get("power") or {}
+    screen, sleep = power_state(c)
+    return int(p.get("screen_dc", screen)), int(p.get("sleep_dc", sleep))
+
+
+def power_supplies():
+    return os.environ.get("SG_POWER_SUPPLY_DIR", "/sys/class/power_supply")
+
+
+def has_battery():
+    d = power_supplies()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return False
+    for n in names:
+        try:
+            with open(os.path.join(d, n, "type")) as f:
+                if f.read().strip() == "Battery":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def on_battery():
+    """Running on the battery: a battery and no mains adapter online (a laptop
+    unplugged). A desktop, or a laptop plugged in, is not."""
+    if not has_battery():
+        return False
+    d = power_supplies()
+    mains = []
+    for n in os.listdir(d):
+        try:
+            with open(os.path.join(d, n, "type")) as f:
+                t = f.read().strip()
+            if t in ("Mains", "USB"):
+                with open(os.path.join(d, n, "online")) as f:
+                    mains.append(f.read().strip() == "1")
+        except OSError:
+            pass
+    if mains:
+        return not any(mains)
+    # no adapter reported: the battery's own word
+    for n in os.listdir(d):
+        try:
+            with open(os.path.join(d, n, "status")) as f:
+                if f.read().strip() == "Discharging":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
 def autologon_account():
     """This account signs in automatically when the PC starts (Settings >
     Accounts > Kiosk; sg-admind keeps it in /etc/stained-glass/autologon.conf)."""
@@ -1320,7 +1378,14 @@ def apply_power(c):
     whatever they are -- the lock before any
     sleep (lid, Start's Sleep, the timer), since Windows asks for the password
     when the PC wakes. -w makes logind wait for the lock before sleeping."""
-    screen, sleep = power_state(c)
+    battery = on_battery() and not os.environ.get("SG_MUTANT_POWER_DC_IGNORED")
+    screen, sleep = power_state_dc(c) if battery else power_state(c)
+    # a laptop: plugged in or not, the timers follow (power-follow watches)
+    if has_battery() and os.environ.get("WAYLAND_DISPLAY") and not pid_alive("sg-power-follow"):
+        try:
+            start("sg-power-follow", [os.path.abspath(sys.argv[0]), "power-follow"])
+        except Fail:
+            pass
     if not os.environ.get("WAYLAND_DISPLAY") or not tool("swayidle"):
         stop("sg-idle")
         return
@@ -1349,25 +1414,49 @@ def apply_power(c):
 def power(args):
     c = load_config()
     screen, sleep = power_state(c)
+    screen_dc, sleep_dc = power_state_dc(c)
     changed = False
     i = 0
     while i < len(args):
-        if args[i] in ("--screen", "--sleep") and i + 1 < len(args):
+        if args[i] in ("--screen", "--sleep", "--screen-dc", "--sleep-dc") and i + 1 < len(args):
             v = integer(args[i + 1], 0, 1440, "minutes")
             if args[i] == "--screen":
                 screen = v
-            else:
+            elif args[i] == "--sleep":
                 sleep = v
+            elif args[i] == "--screen-dc":
+                screen_dc = v
+            else:
+                sleep_dc = v
             changed = True
             i += 2
         else:
-            raise Fail("invalid", "usage: power [--screen MIN] [--sleep MIN]")
+            raise Fail("invalid", "usage: power [--screen MIN] [--sleep MIN] [--screen-dc MIN] [--sleep-dc MIN]")
     if changed:
-        c["power"] = {"screen": screen, "sleep": sleep}
+        c["power"] = {"screen": screen, "sleep": sleep, "screen_dc": screen_dc, "sleep_dc": sleep_dc}
         save_config(c)
         apply_power(c)
     avail = bool(tool("swayidle")) and bool(os.environ.get("WAYLAND_DISPLAY"))
-    return ["POWER %d\t%d\t%s\t%s" % (screen, sleep, yn(avail), yn(pid_alive("sg-idle")))]
+    return ["POWER %d\t%d\t%s\t%s\t%d\t%d\t%s\t%s" % (screen, sleep, yn(avail), yn(pid_alive("sg-idle")),
+                                                  screen_dc, sleep_dc, yn(has_battery()), yn(on_battery()))]
+
+
+def power_follow(args):
+    """Runs for the session on a laptop: when it is plugged in or unplugged, the
+    idle timers become the other set (Settings > Power & sleep's "On battery
+    power" ones), as on Windows."""
+    if args:
+        raise Fail("invalid", "usage: power-follow")
+    was = on_battery()
+    while True:
+        time.sleep(float(os.environ.get("SG_POWER_FOLLOW_INTERVAL", "5")))
+        now = on_battery()
+        if now != was:
+            was = now
+            try:
+                apply_power(load_config())
+            except Fail:
+                pass
 
 
 # ---- sleep and hibernate (logind, which asks polkit) ------------------------------------
@@ -1959,7 +2048,7 @@ def input_conf_path():
 
 INPUT_DEFAULTS = {"natural_mouse": "0", "natural_touchpad": "0", "mouse_speed": "10", "touchpad_speed": "10",
                   "touchpad": "1", "touchpad_with_mouse": "1", "tap": "1", "tap_drag": "1",
-                  "two_finger_scroll": "1", "repeat_delay": "600", "repeat_rate": "25"}
+                  "two_finger_scroll": "1", "repeat_delay": "600", "repeat_rate": "25", "left_handed": "0"}
 INPUT_RANGES = {"mouse_speed": (1, 20), "touchpad_speed": (1, 20), "repeat_delay": (100, 2000), "repeat_rate": (1, 60)}
 TOUCHPAD_SWITCHES = {"on": "touchpad", "with-mouse": "touchpad_with_mouse", "tap": "tap", "tap-drag": "tap_drag",
                      "two-finger-scroll": "two_finger_scroll"}
@@ -2030,7 +2119,8 @@ def input_settings(args):
                 "SPEED touchpad\t%s" % conf["touchpad_speed"],
                 "TOUCHPAD %s\t%s\t%s\t%s\t%s\t%s" % (yn(has_touchpad()), y("touchpad"), y("touchpad_with_mouse"),
                                                     y("tap"), y("tap_drag"), y("two_finger_scroll")),
-                "REPEAT %s\t%s" % (conf["repeat_delay"], conf["repeat_rate"])]
+                "REPEAT %s\t%s" % (conf["repeat_delay"], conf["repeat_rate"]),
+                "BUTTONS left-handed\t%s" % y("left_handed")]
     if len(args) == 3 and args[0] == "natural":
         which = one_of(args[1], ("mouse", "touchpad"), "device")
         conf["natural_" + which] = "1" if one_of(args[2], ("yes", "no"), "natural") == "yes" else "0"
@@ -2040,12 +2130,17 @@ def input_settings(args):
     elif len(args) == 3 and args[0] == "touchpad":
         key = TOUCHPAD_SWITCHES[one_of(args[1], tuple(TOUCHPAD_SWITCHES), "switch")]
         conf[key] = "1" if one_of(args[2], ("yes", "no"), "value") == "yes" else "0"
+    elif len(args) == 2 and args[0] == "left-handed":
+        # Settings > Mouse's "Select your primary button: Right": every
+        # program's buttons, Linux ones too (the compositor's libinput
+        # left-handed mode), as SwapMouseButton is the whole machine's on Windows
+        conf["left_handed"] = "1" if one_of(args[1], ("yes", "no"), "left-handed") == "yes" else "0"
     elif len(args) == 3 and args[0] == "repeat":
         conf["repeat_delay"] = str(integer(args[1], 100, 2000, "delay"))
         conf["repeat_rate"] = str(integer(args[2], 1, 60, "rate"))
     else:
         raise Fail("invalid", "usage: input [natural mouse|touchpad yes|no | speed mouse|touchpad 1..20 | "
-                   "touchpad on|with-mouse|tap|tap-drag|two-finger-scroll yes|no | repeat DELAY_MS RATE]")
+                   "touchpad on|with-mouse|tap|tap-drag|two-finger-scroll yes|no | repeat DELAY_MS RATE | left-handed yes|no]")
     write_input_conf(conf)
     return []
 
@@ -2210,7 +2305,7 @@ def storage(args):
 
 
 COMMANDS = {"storage": storage, "input": input_settings, "keyboard": keyboard, "sound": sound, "media": media, "bluetooth": bluetooth, "display": display, "nightlight": nightlight,
-            "power": power, "updates": updates, "network": network, "session-start": session_start,
+            "power": power, "power-follow": power_follow, "updates": updates, "network": network, "session-start": session_start,
             "sleep-caps": sleep_caps, "sleep": sleep_now, "shutdown": shutdown_now,
             "lockscreen": lockscreen, "look": look, "display-scale": display_scale,
             "printers": printers, "rotation": rotation, "autorotate": autorotate,

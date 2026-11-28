@@ -596,6 +596,13 @@ check("input speed/repeat/touchpad tap: input.conf for the compositor",
       code == code2 == code3 == 0 and "mouse_speed=15" in ic and "repeat_delay=250" in ic and "repeat_rate=30" in ic
       and "tap=0" in ic and "touchpad_speed=10" in ic and "SPEED mouse\t15" in lines4 and "REPEAT 250\t30" in lines4
       and any(l.startswith("TOUCHPAD ") and "\tyes\tyes\tno\t" in l for l in lines4), (ic, lines4))
+code, lines = ctl("input", "left-handed", "yes")
+with open(os.path.join(ENV["XDG_CONFIG_HOME"], "stained-glass", "input.conf")) as f:
+    ic = f.read()
+code2, lines2 = ctl("input")
+check("input left-handed yes: the primary button is the right one for every program (input.conf left_handed=1)",
+      code == 0 and "left_handed=1" in ic and "BUTTONS left-handed\tyes" in lines2, (ic, lines2))
+ctl("input", "left-handed", "no")
 code, lines = ctl("input", "speed", "mouse", "21")
 code2, lines2 = ctl("input", "repeat", "10", "30")
 code3, lines3 = ctl("input", "touchpad", "fly", "yes")
@@ -768,15 +775,54 @@ time.sleep(0.3)
 c = calls()
 check("power: swayidle with both timeouts", code == 0 and any(x.startswith("swayidle -w timeout 300") and
       "timeout 1800 systemctl suspend" in x for x in c), c)
-check("power: reported", lines[0] == "POWER 5\t30\tyes\tyes", lines)
+check("power: reported", lines[0].startswith("POWER 5\t30\tyes\tyes\t"), lines)
 code, lines = ctl("power", "--screen", "0", "--sleep", "0")
-check("power: never and never stops the timers", lines[0] == "POWER 0\t0\tyes\tno", lines)
+check("power: never and never stops the timers", lines[0].startswith("POWER 0\t0\tyes\tno\t"), lines)
 code, lines = ctl("power", "--sleep", "99999")
 check("power refuses 99999 minutes", code == 2, lines)
 code, lines = ctl("power", "--sleep", "30")
 code, lines = ctl("session-start")
 time.sleep(0.3)
 check("session-start: the idle timers again", code == 0 and any(x.startswith("swayidle") for x in calls()), lines)
+
+# ---- on battery: Windows' "On battery power" timers (settings2)
+PS = os.path.join(tmp, "power_supply")
+for n, t in (("AC", "Mains"), ("BAT0", "Battery")):
+    os.makedirs(os.path.join(PS, n), exist_ok=True)
+    with open(os.path.join(PS, n, "type"), "w") as f:
+        f.write(t + "\n")
+def plugged(on):
+    with open(os.path.join(PS, "AC", "online"), "w") as f:
+        f.write("1\n" if on else "0\n")
+BENV = dict(ENV, SG_POWER_SUPPLY_DIR=PS, SG_POWER_FOLLOW_INTERVAL="0.2")
+plugged(True)
+calls()
+code, lines = ctl("power", "--screen", "10", "--sleep", "30", "--screen-dc", "3", "--sleep-dc", "15", env=BENV)
+time.sleep(0.3)
+c = calls()
+check("power on a laptop plugged in: the plugged-in timers, both sets reported",
+      code == 0 and lines[0] == "POWER 10\t30\tyes\tyes\t3\t15\tyes\tno" and
+      any(x.startswith("swayidle -w timeout 600") and "timeout 1800 systemctl suspend" in x for x in c), (lines, c))
+plugged(False)
+code, lines = ctl("session-start", env=BENV)
+time.sleep(0.3)
+c = calls()
+check("on battery: the battery timers (screen 3 min, sleep 15 min)",
+      any(x.startswith("swayidle -w timeout 180") and "timeout 900 systemctl suspend" in x for x in c), c)
+# unplugged and plugged in while the session runs: power-follow switches the set
+calls()
+plugged(True)
+time.sleep(1.5)
+c = calls()
+check("plugged in again: power-follow brings back the plugged-in timers",
+      any(x.startswith("swayidle -w timeout 600") for x in c), c)
+subprocess.run([CTL, "power", "--screen", "10", "--sleep", "30"], env=dict(ENV, SG_POWER_SUPPLY_DIR=os.path.join(tmp, "none")),
+               capture_output=True)
+try:
+    with open(os.path.join(ENV["XDG_RUNTIME_DIR"], "sg-power-follow.pid")) as f:
+        os.kill(int(f.read()), 15)
+except (OSError, ValueError):
+    pass
 
 # ---- lock before sleep, and Start's Sleep
 LENV = dict(ENV, SG_LOCK_CONTROL=os.path.join(tmp, "control.sock"))
@@ -785,7 +831,7 @@ code, lines = ctl("power", "--screen", "0", "--sleep", "0", env=LENV)
 time.sleep(0.3)
 c = calls()
 check("power never/never in a session: swayidle still locks before sleep",
-      code == 0 and lines[0] == "POWER 0\t0\tyes\tyes" and
+      code == 0 and lines[0].startswith("POWER 0\t0\tyes\tyes\t") and
       any(x.startswith("swayidle -w before-sleep ") and x.endswith("sg-lockctl LOCK after-resume wlopm --on '*'")
           and "timeout" not in x for x in c), (lines, c))
 code, lines = ctl("power", "--screen", "10", env=LENV)
