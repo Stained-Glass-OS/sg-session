@@ -1,3 +1,17 @@
+sg-session (0.1.0-306) unstable; urgency=medium
+
+  * A share the file server does not have is "The network name cannot be
+    found." (net3, ledger i0971): sg-netmountd answered ERR 13 (access
+    denied) for every failed mount, so File Explorer asked for a password
+    for a misspelt share name and NET USE said "Access is denied." It reads
+    mount.cifs' "mount error(N)" now and answers ERR 2 (ENOENT) for a
+    missing share, MOUNT and LOGON alike; a share that refuses the user
+    stays ERR 13. wine-sg 9658 maps ERR 2 to ERROR_BAD_NET_NAME. Gate
+    test/netmount-noshare-test.sh (root, QA VM: a Samba of its own on
+    127.0.0.1; mutant SG_MUTANT_NO_MOUNT_ERROR).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 04:40:00 -0800
+
 sg-session (0.1.0-305) unstable; urgency=medium
 
   * The Print to PDF printer's location says where the PDF goes (print2,

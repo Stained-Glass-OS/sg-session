@@ -246,28 +246,50 @@ static int mkdirs(const char *path, mode_t mode)
  * slowly"). Windows programs read a folder as a listing plus each file's
  * details, and a listing fetched from the server brings those details along
  * (0.1 s for the same folder, every time). */
+/* the error mount.cifs gave last ("mount error(N): ..." on its stderr): a share the server
+ * does not have (ENOENT, STATUS_BAD_NETWORK_NAME) is not a refusal (EACCES) -- Windows says
+ * "The network name cannot be found." for the one and asks for a name and password for the
+ * other; File Explorer asked for a password for a misspelt share name */
+static int mount_error;
+
 static int run_mount(const char *unc, const char *path, const char *opts)
 {
     pid_t pid;
-    int status;
-    char all[1024];
+    int status, pipefd[2];
+    char all[1024], out[512];
+    size_t got = 0;
+    ssize_t r;
+    const char *e;
 
 #ifndef SG_MUTANT_HANDLECACHE
     snprintf(all, sizeof(all), "%s,nohandlecache", opts);
 #else
     snprintf(all, sizeof(all), "%s", opts);
 #endif
-    if ((pid = fork()) < 0) return -1;
+    mount_error = 0;
+    if (pipe2(pipefd, O_CLOEXEC)) return -1;
+    if ((pid = fork()) < 0) { close(pipefd[0]); close(pipefd[1]); return -1; }
     if (!pid) {
         char *argv[] = { "mount", "-t", "cifs", (char *)unc, (char *)path, "-o", all, NULL };
-        char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+        char *envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", NULL };
         int null = open("/dev/null", O_RDWR);
-        if (null >= 0) { dup2(null, 0); dup2(null, 1); dup2(null, 2); }
+        if (null >= 0) { dup2(null, 0); dup2(null, 1); }
+        dup2(pipefd[1], 2);
         execve("/usr/bin/mount", argv, envp);
         execve("/bin/mount", argv, envp);
         _exit(127);
     }
+    close(pipefd[1]);
+    while (got < sizeof(out) - 1 && ((r = read(pipefd[0], out + got, sizeof(out) - 1 - got)) > 0 || (r < 0 && errno == EINTR)))
+        if (r > 0) got += r;
+    out[got] = 0;
+    close(pipefd[0]);
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR);
+#ifndef SG_MUTANT_NO_MOUNT_ERROR
+    if ((e = strstr(out, "mount error("))) mount_error = atoi(e + 12);
+#else
+    (void)e;
+#endif
     return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : -1;
 }
 
@@ -315,7 +337,7 @@ static int do_mount(uid_t uid, char *server, char *share, char *path, size_t ple
         }
         if (!ok) {
             rmdir(path);
-            errno = EACCES;
+            errno = mount_error == ENOENT ? ENOENT : EACCES;
             return -1;
         }
     }
@@ -371,7 +393,7 @@ static int do_logon(uid_t uid, char *server, char *share, const char *user, cons
     unlink(cred);
     if (!ok) {
         rmdir(path);
-        errno = EACCES;
+        errno = mount_error == ENOENT ? ENOENT : EACCES;
         return -1;
     }
     return 0;
