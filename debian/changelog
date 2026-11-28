@@ -1,3 +1,29 @@
+sg-session (0.1.0-308) unstable; urgency=medium
+
+  * Metered connections, as on Windows (vpn2, ledger i1074). sg-netctl
+    "metered DEVICE [yes|no|auto]" sets "Set as metered connection" for the
+    network the adapter is on -- anyone signed in may, as Windows' Settings
+    lets them -- as NetworkManager's connection.metered (reapplied, the
+    network stays up; Linux programs honour it too); "adapters" shows METERED
+    (NetworkManager's state, its guess for a hotspot or mobile broadband) and
+    METERED-SET; "cost" gives every adapter's state in one call, for the
+    Network List Manager's cost (wine-sg 10.0-1242). sg-settingsctl
+    "network metered" is Settings' way to it.
+  * sg-update-prepare leaves the download waiting on a metered network, as
+    Windows Update does: it still looks (the plan Settings shows), publishes
+    the state "metered", and downloads once the network is not metered.
+    Settings > Updates' Download asks for them anyway: sg-update-download
+    .service (sg-update-prepare --even-metered), which polkit lets the person
+    at the PC start like the check; sg-settingsctl "updates download", and
+    "updates progress" says METERED.
+  * Gates: test/netctl-test.py (metered, cost; mutant
+    SG_MUTANT_METERED_NOOP), test/update-prepare-test.sh (metered wait,
+    --even-metered; mutant NO_METERED_WAIT; its stand-in busctl keeps the host's
+    NetworkManager out of it), test/settingsctl-test.py (network metered,
+    updates download).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 10:05:58 -0800
+
 sg-session (0.1.0-307) unstable; urgency=medium
 
   * A program that opens \\server\share\file directly -- no drive mapped,

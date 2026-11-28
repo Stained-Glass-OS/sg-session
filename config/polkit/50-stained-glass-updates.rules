@@ -6,10 +6,15 @@
 // which is still an administrator's or the timer's). Only that unit, only
 // "start", only a local, active session. Changing where updates come from
 // stays an administrator's act (sg-admind).
+// On a metered network the check leaves the download waiting, as Windows
+// Update does; Settings' Download starts sg-update-download.service, which
+// downloads anyway (vpn2) -- the person's choice, as Windows' Download button.
 polkit.addRule(function(action, subject) {
     if (action.id != "org.freedesktop.systemd1.manage-units")
         return polkit.Result.NOT_HANDLED;
-    if (action.lookup("unit") != "sg-update-prepare.service" || action.lookup("verb") != "start")
+    var unit = action.lookup("unit");
+    if ((unit != "sg-update-prepare.service" && unit != "sg-update-download.service") ||
+        action.lookup("verb") != "start")
         return polkit.Result.NOT_HANDLED;
     if (subject.local && subject.active)
         return polkit.Result.YES;

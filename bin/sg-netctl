@@ -89,7 +89,7 @@ EXIT = {"denied": 3, "invalid": 2}
 
 ADMIN_COMMANDS = {"ipv4", "ipv6", "dns", "enable", "disable", "renew", "release", "addr", "route", "neigh",
                   "forwarding", "ttl", "tcp", "proxyarp"}
-USER_COMMANDS = {"whoami", "adapters", "wifi", "vpn"}
+USER_COMMANDS = {"whoami", "adapters", "wifi", "vpn", "metered", "cost"}
 
 
 class Fail(Exception):
@@ -199,6 +199,16 @@ def state_word(state):
     return s.split(" ", 1)[0] or "unknown"
 
 
+def metered_word(value):
+    """NetworkManager's metered state of a device ("no (guessed)"), as one word: yes, no,
+    guess-yes, guess-no or unknown."""
+    v = value.strip().lower()
+    base = v.split(" ", 1)[0]
+    if base not in ("yes", "no"):
+        return "unknown"
+    return ("guess-" + base) if "guess" in v else base
+
+
 def show_adapter(d, emit):
     dev = d["device"]
     # DHCP4 only when asked for by name: the default field set leaves it out.
@@ -210,6 +220,8 @@ def show_adapter(d, emit):
     emit("STATE %s" % state_word(one("GENERAL.STATE") or d["state"]))
     emit("MAC %s" % one("GENERAL.HWADDR").lower())
     emit("MTU %s" % one("GENERAL.MTU"))
+    # metered (vpn2): the cost Windows programs are told (NLM) and the updater waits on
+    emit("METERED %s" % metered_word(one("GENERAL.METERED")))
     speed = sysfs(dev, "speed")
     if speed.isdigit() and int(speed) > 0:
         emit("SPEED %s" % speed)
@@ -223,9 +235,11 @@ def show_adapter(d, emit):
     uuid_ = d["uuid"] if d["uuid"] and d["uuid"] != "--" else ""
     if uuid_:
         emit("CONNECTION-UUID %s" % uuid_)
-        c = connection_fields(uuid_, ["connection.autoconnect", "ipv4.method", "ipv4.ignore-auto-dns",
-                                      "ipv6.method", "ipv6.ignore-auto-dns", "802-11-wireless.ssid"])
+        c = connection_fields(uuid_, ["connection.autoconnect", "connection.metered", "ipv4.method",
+                                      "ipv4.ignore-auto-dns", "ipv6.method", "ipv6.ignore-auto-dns",
+                                      "802-11-wireless.ssid"])
         emit("AUTOCONNECT %s" % c.get("connection.autoconnect", ""))
+        emit("METERED-SET %s" % {"yes": "yes", "no": "no"}.get(c.get("connection.metered", ""), "auto"))
         emit("IPV4-METHOD %s" % c.get("ipv4.method", ""))
         emit("IPV4-DNS-AUTO %s" % ("no" if c.get("ipv4.ignore-auto-dns") == "yes" else "yes"))
         emit("IPV6-METHOD %s" % c.get("ipv6.method", ""))
@@ -1298,6 +1312,50 @@ def run(argv, secret, uid, emit):
     elif cmd == "vpn":
         pos, opts = parse_opts(argv[1:], VPN_FLAGS, VPN_VALUED)
         cmd_vpn(pos, opts, secret, uid, emit)
+    elif cmd == "metered":
+        pos, _ = parse_opts(argv[1:], set(), set())
+        cmd_metered(pos, emit)
+    elif cmd == "cost":
+        cmd_cost(emit)
+
+
+def cmd_metered(pos, emit):
+    """metered DEVICE [yes|no|auto]: "Set as metered connection" for the network the adapter
+    is on, as Windows' Settings sets it for anyone signed in (it is the network's, not the
+    machine's: NetworkManager's connection.metered, which Linux programs honour too)."""
+    if not pos or len(pos) > 2:
+        raise Fail("invalid", "usage: metered DEVICE [yes|no|auto]")
+    d = device(pos[0])
+    uuid_ = d["uuid"] if d["uuid"] and d["uuid"] != "--" else ""
+    if len(pos) == 2:
+        want = {"yes": "yes", "no": "no", "auto": "unknown"}.get(pos[1])
+        if not want:
+            raise Fail("invalid", "metered: yes, no or auto, not %s" % clean(pos[1]))
+        if not uuid_:
+            raise Fail("notfound", "%s is not connected to a network" % d["device"])
+        if os.environ.get("SG_MUTANT_METERED_NOOP") != "1":
+            nmcli("connection", "modify", "uuid", uuid_, "connection.metered", want)
+            # the device takes the connection's new setting without dropping the network
+            nmcli("device", "reapply", d["device"], check=False)
+    if uuid_:   # an adapter on no network has no setting to show (Settings shows no switch)
+        c = connection_fields(uuid_, ["connection.metered"])
+        emit("METERED-SET %s" % {"yes": "yes", "no": "no"}.get(c.get("connection.metered", ""), "auto"))
+    info = key_value_lines(nmcli("-f", "GENERAL.METERED", "device", "show", d["device"]).stdout)
+    emit("METERED %s" % metered_word(dict(info).get("GENERAL.METERED", "")))
+
+
+def cmd_cost(emit):
+    """cost: each adapter's metered state in one NetworkManager call (what a Windows program's
+    network list asks: NLM's connection cost): COST DEVICE MAC STATE."""
+    r = nmcli("-f", "GENERAL.DEVICE,GENERAL.HWADDR,GENERAL.METERED", "device", "show", check=False)
+    dev = mac = ""
+    for k, v in key_value_lines(r.stdout):
+        if k == "GENERAL.DEVICE":
+            dev, mac = v, ""
+        elif k == "GENERAL.HWADDR":
+            mac = v.lower()
+        elif k == "GENERAL.METERED" and dev and dev != "lo":
+            emit("COST %s %s %s" % (clean(dev), mac or "-", metered_word(v)))
 
 
 def answer(argv, secret, uid, emit):
@@ -1346,8 +1404,9 @@ def serve():
     except (ValueError, KeyError, TypeError):
         emit("ERROR invalid malformed request")
         return 2
-    if argv and argv[0] not in ("whoami", "adapters") and \
-       not (argv[:2] in (["wifi", "scan"], ["wifi", "saved"], ["vpn", "list"])):
+    if argv and argv[0] not in ("whoami", "adapters", "cost") and \
+       not (argv[:2] in (["wifi", "scan"], ["wifi", "saved"], ["vpn", "list"])) and \
+       not (argv[0] == "metered" and len(argv) < 3):
         log("uid %d: %s" % (uid, " ".join(clean(a) for a in argv[:3])))
     return answer(argv, secret, uid, emit)
 

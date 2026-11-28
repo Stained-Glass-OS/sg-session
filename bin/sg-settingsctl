@@ -1532,6 +1532,8 @@ def update_progress():
     except OSError:
         st = ""
     out.append("DOWNLOADING %s" % yn(st == "downloading"))
+    # (vpn2) the last check found the network metered and left the updates waiting
+    out.append("METERED %s" % yn(st == "metered"))
     return out
 
 
@@ -1542,8 +1544,14 @@ def updates(args):
         # anyone at the PC may check (config/polkit/50-stained-glass-updates.rules)
         run(["systemctl", "start", "--no-block", "sg-update-prepare.service"], timeout=30)
         return []
+    if args == ["download"]:
+        # Settings > Updates' Download on a metered network (vpn2): the person asks for it, as
+        # Windows Update's Download button does -- sg-update-download.service downloads anyway
+        # (polkit lets the person at the PC start it, as sg-update-prepare.service)
+        run(["systemctl", "start", "--no-block", "sg-update-download.service"], timeout=30)
+        return []
     if args:
-        raise Fail("invalid", "usage: updates [check|progress]")
+        raise Fail("invalid", "usage: updates [check|download|progress]")
     out = []
     progress = update_progress()
     if "DOWNLOADING yes" in progress and not os.environ.get("SG_MUTANT_UPDATES_APT_WHILE_DOWNLOADING"):
@@ -2047,8 +2055,24 @@ def keyboard(args):
     return ["APPLIED %s" % applied]
 
 
+def network(args):
+    """network metered DEVICE [yes|no|auto]: Settings > Network's "Set as metered connection"
+    (vpn2), for the network the adapter is on -- through sg-netctl, whose daemon decides who may
+    (anyone signed in, as on Windows). METERED (what NetworkManager says now: yes, no, guess-yes,
+    guess-no, unknown) and METERED-SET (the person's setting: yes, no, auto)."""
+    if len(args) not in (2, 3) or args[0] != "metered" or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", args[1]) \
+            or (len(args) == 3 and args[2] not in ("yes", "no", "auto")):
+        raise Fail("invalid", "usage: network metered DEVICE [yes|no|auto]")
+    lines = run(["sg-netctl"] + args, timeout=90, check=False).splitlines()
+    if not lines or lines[-1] != "OK":
+        last = lines[-1] if lines else ""
+        kind, _, msg = last.removeprefix("ERROR ").partition(" ")
+        raise Fail(kind if last.startswith("ERROR ") and kind else "failed", clean(msg or "sg-netctl gave no answer"))
+    return [l for l in lines[:-1] if l.startswith(("METERED ", "METERED-SET "))]
+
+
 COMMANDS = {"input": input_settings, "keyboard": keyboard, "sound": sound, "media": media, "bluetooth": bluetooth, "display": display, "nightlight": nightlight,
-            "power": power, "updates": updates, "session-start": session_start,
+            "power": power, "updates": updates, "network": network, "session-start": session_start,
             "sleep-caps": sleep_caps, "sleep": sleep_now, "shutdown": shutdown_now,
             "lockscreen": lockscreen, "look": look, "display-scale": display_scale,
             "printers": printers, "rotation": rotation, "autorotate": autorotate,

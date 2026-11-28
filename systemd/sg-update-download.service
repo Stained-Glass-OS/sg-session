@@ -1,0 +1,17 @@
+[Unit]
+Description=Stained Glass OS: download updates now, also on a metered network
+Documentation=man:pkcon(1)
+# Settings > Updates' Download button on a metered network (vpn2): what
+# sg-update-prepare.service does, without waiting for a network that is not
+# metered -- the person asked for it, as Windows Update's Download button.
+Wants=network-online.target
+After=network-online.target packagekit.service
+Conflicts=sg-update-prepare.service
+ConditionPathExists=/usr/bin/pkcon
+ConditionKernelCommandLine=!sg.snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sg-update-prepare --even-metered
+Nice=10
+IOSchedulingClass=idle

@@ -42,8 +42,15 @@ else:
     fields = ""
 if a[:2] == ["device", "status"]:
     out("eth0:ethernet:connected:u-eth\nwlan0:wifi:disconnected:--\nlo:loopback:connected (externally):lo\n")
+elif a[:2] == ["device", "show"] and fields == "GENERAL.DEVICE,GENERAL.HWADDR,GENERAL.METERED":
+    out("GENERAL.DEVICE:eth0\nGENERAL.HWADDR:52\\:54\\:00\\:12\\:34\\:56\nGENERAL.METERED:%s\n"
+        "GENERAL.DEVICE:wlan0\nGENERAL.HWADDR:52\\:54\\:00\\:AB\\:CD\\:EF\nGENERAL.METERED:yes (guessed)\n"
+        "GENERAL.DEVICE:lo\nGENERAL.HWADDR:00\\:00\\:00\\:00\\:00\\:00\nGENERAL.METERED:unknown\n" % state.get("metered", "no (guessed)"))
+elif a[:2] == ["device", "show"] and fields == "GENERAL.METERED":
+    out("GENERAL.METERED:%s\n" % state.get("metered", "no (guessed)"))
 elif a[:2] == ["device", "show"]:
     out("GENERAL.DEVICE:eth0\nGENERAL.STATE:100 (connected)\nGENERAL.HWADDR:52\\:54\\:00\\:12\\:34\\:56\n"
+        "GENERAL.METERED:%s\n" % state.get("metered", "no (guessed)") +
         "GENERAL.MTU:1500\nGENERAL.CONNECTION:Wired connection 1\nIP4.ADDRESS[1]:10.0.2.15/24\n"
         "IP4.GATEWAY:10.0.2.2\nIP4.DNS[1]:10.0.2.3\n"
         "DHCP4.OPTION[1]:dhcp_lease_time = 86400\nDHCP4.OPTION[2]:expiry = 1800000000\n"
@@ -69,7 +76,8 @@ elif a[:2] == ["connection", "up"] and "passwd-file" in a:
     with open(os.environ["FAKE_NM_LOG"], "a") as log:
         log.write(json.dumps(["PASSWD-FILE", open(a[a.index("passwd-file") + 1]).read()]) + "\n")
 elif a[:2] == ["connection", "show"]:
-    out("connection.autoconnect:yes\nipv4.method:auto\nipv4.ignore-auto-dns:no\nipv6.method:auto\n")
+    out("connection.autoconnect:yes\nconnection.metered:%s\nipv4.method:auto\nipv4.ignore-auto-dns:no\n"
+        "ipv6.method:auto\n" % state.get("conn_metered", "unknown"))
 elif a[:3] == ["device", "wifi", "list"]:
     for n in state.get("scan", []):
         out("%s:%s:%d:%s:wlan0\n" % (" " if not n.get("inuse") else "*", n["hex"], n["signal"], n["security"]))
@@ -218,6 +226,38 @@ def run_tests(t):
           and "MAC 52:54:00:12:34:56" in out and "DHCP4-SERVER 10.0.2.2" in out and "DHCP4-OBTAINED 1799913600" in out,
           "adapters: address, MAC (escaped colons), DHCP lease")
     check("ADAPTER lo" not in out, "adapters: loopback is not an adapter")
+    check("METERED guess-no" in out and "METERED-SET auto" in out,
+          "adapters: the network's metered state (NetworkManager's guess) and the person's setting (automatic)")
+
+    # --- metered connections (vpn2): anyone signed in, for the network the adapter is on ----
+    state(metered="yes", conn_metered="yes")
+    out = serve(["metered", "eth0", "yes"])
+    mods = [c for c in calls() if c[:2] == ["connection", "modify"]]
+    check(out[-1] == "OK" and mods and mods[0][2:] == ["uuid", "u-eth", "connection.metered", "yes"]
+          and any(c[:3] == ["device", "reapply", "eth0"] for c in calls())
+          and "METERED-SET yes" in out and "METERED yes" in out,
+          "an ordinary user sets their network as metered (connection.metered, reapplied): %s" % (mods or out[-1:]))
+    state()
+    out = serve(["metered", "eth0", "auto"])
+    mods = [c for c in calls() if c[:2] == ["connection", "modify"]]
+    check(out[-1] == "OK" and mods and mods[0][4:] == ["connection.metered", "unknown"],
+          "...and back to automatic (NetworkManager decides)")
+    state()
+    out = serve(["metered", "eth0", "sometimes"])
+    check(out[-1].startswith("ERROR invalid") and not any(c[:2] == ["connection", "modify"] for c in calls()),
+          "metered: only yes, no or auto, NetworkManager never asked otherwise")
+    out = serve(["metered", "wlan0", "yes"])
+    check(out[-1].startswith("ERROR notfound"), "metered: an adapter on no network has nothing to set")
+    out = serve(["metered", "wlan0"])
+    check(out[-1] == "OK" and not any(l.startswith("METERED-SET") for l in out),
+          "...nor a setting to show (Settings shows no switch for it)")
+    out = serve(["metered", "eth0", "yes"], outsider=True)
+    check(out[-1].startswith("ERROR denied"), "metered: an account without a Windows session may not")
+    state(metered="yes")
+    out = serve(["cost"])
+    check(out[-1] == "OK" and "COST eth0 52:54:00:12:34:56 yes" in out and "COST wlan0 52:54:00:ab:cd:ef guess-yes" in out
+          and not any(l.startswith("COST lo ") for l in out),
+          "cost: every adapter's metered state in one call (what NLM's GetCost asks)")
 
     # --- administrators: validated, then NetworkManager -------------------------------
     state()

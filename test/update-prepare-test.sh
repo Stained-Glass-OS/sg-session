@@ -25,7 +25,13 @@ case "$*" in
 esac
 exit 0
 W
-chmod +x "$T/bin/apt-get" "$T/bin/pkcon"
+# NetworkManager's Metered property (never the host's): "u 4", not metered, unless $T/metered says
+cat > "$T/bin/busctl" <<'W'
+#!/bin/sh
+cat "$SG_TEST_METERED" 2>/dev/null || echo "u 4"
+W
+chmod +x "$T/bin/apt-get" "$T/bin/pkcon" "$T/bin/busctl"
+export SG_TEST_METERED="$T/metered"
 export SG_APT_SOURCES_TOOL=/nonexistent PATH="$T/bin:$PATH" SG_UPDATE_STATE="$T/state" SG_APT_ARCHIVES="$T/archives" SG_SYSTEM_UPDATE="$T/system-update"
 sh "$HERE/bin/sg-update-prepare" >/dev/null 2>&1 & P=$!
 sleep 1.8
@@ -39,6 +45,30 @@ END=$(cat "$T/state/progress"); ENDSTATE=$(cat "$T/state/state")
 if [ "$ENDSTATE" = ready ] && printf '%s\n' "$END" | grep -qx 'beta_2%3a1.0_all.deb 5000 5000'; then
     echo "PASS  when done: every file whole, ready for a restart"
 else echo "FAIL  when done: state '$ENDSTATE', progress '$END'"; RC=1; fi
+
+# A metered network (vpn2): the updates are looked for (the plan) but not downloaded, as
+# Windows Update waits; Settings' Download (--even-metered) downloads anyway
+for mutant in "" NO_METERED_WAIT; do
+    rm -rf "$T/archives" "$T/state" "$T/system-update"; mkdir -p "$T/archives/partial" "$T/state"
+    echo "u 1" > "$T/metered"
+    SG_MUTANT="$mutant" sh "$HERE/bin/sg-update-prepare" >/dev/null 2>&1; rc=$?
+    ok=0
+    [ $rc = 0 ] && [ "$(cat "$T/state/state")" = metered ] && [ ! -e "$T/archives/alpha_1.0_amd64.deb" ] &&
+        grep -q '^alpha_1.0_amd64.deb 3000$' "$T/state/plan" && ok=1
+    if [ -z "$mutant" ]; then
+        [ $ok = 1 ] && echo "PASS  a metered network: updates found (the plan) but not downloaded, state metered" \
+            || { echo "FAIL  metered: rc $rc, state $(cat "$T/state/state" 2>/dev/null)"; RC=1; }
+    else
+        [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
+    fi
+done
+echo "u 3" > "$T/metered"
+rm -rf "$T/archives" "$T/state" "$T/system-update"; mkdir -p "$T/archives/partial" "$T/state"
+sh "$HERE/bin/sg-update-prepare" --even-metered >/dev/null 2>&1
+[ "$(cat "$T/state/state")" = ready ] && [ -e "$T/archives/alpha_1.0_amd64.deb" ] \
+    && echo "PASS  ...a guessed-metered one with --even-metered (Settings' Download): downloaded, ready" \
+    || { echo "FAIL  --even-metered: state $(cat "$T/state/state" 2>/dev/null)"; RC=1; }
+echo "u 4" > "$T/metered"
 
 # A cut-short installation (dpkg "interrupted"): the stuck packages are
 # replaced by newer versions, the rest configured, before PackageKit runs.

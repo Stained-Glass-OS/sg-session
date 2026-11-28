@@ -102,6 +102,12 @@ stand_in("xrandr", """case "$*" in
     i=0; for n in DP-1 DP-2 HDMI-A-1; do [ "$n" = "$p" ] && s='*' || s=''; echo " $i: +$s$n 1920/530x1080/300+0+0  $n"; i=$((i+1)); done ;;
   "--output "*" --primary") echo "$2" > %(t)s/primary ;;
 esac""" % {"t": tmp})
+# sg-netctl's client (sg-netd decides): metered DEVICE [yes|no|auto]
+stand_in("sg-netctl", """echo "sg-netctl $*" >> %(log)s
+case "$1 $2" in
+  "metered eth0") echo "METERED-SET ${3:-auto}"; [ "${3:-auto}" = yes ] && echo "METERED yes" || echo "METERED guess-no"; echo OK ;;
+  *) echo "ERROR notfound no adapter called $2"; exit 1 ;;
+esac""" % {"t": tmp, "log": LOG})
 stand_in("wlsunset", "exec sleep 300")
 stand_in("swayidle", "exec sleep 300")
 stand_in("wlopm", "")
@@ -849,8 +855,32 @@ code, lines = ctl("updates")
 check("updates: a source that could not be used is reported, with why",
       "PROBLEM packages.mozilla.org\tits signing key has expired" in lines, lines)
 calls()
+# (vpn2) a metered network: the last check left the updates waiting; Download asks for them
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("metered\n")
+code, lines = ctl("updates", "progress")
+check("updates progress: the network is metered, the updates wait", "METERED yes" in lines and "DOWNLOADING no" in lines, lines)
+calls()
+code, lines = ctl("updates", "download")
+check("updates download: on a metered network, sg-update-download (downloads anyway)",
+      code == 0 and "systemctl start --no-block sg-update-download.service" in calls(), (code, lines))
 code, lines = ctl("updates", "install")
 check("updates refuses other words", code == 2, (code, lines))
+
+# ---- (vpn2) "Set as metered connection": through sg-netctl
+calls()
+code, lines = ctl("network", "metered", "eth0", "yes")
+check("network metered: sets the network as metered through sg-netctl, answers its state",
+      code == 0 and "METERED-SET yes" in lines and "METERED yes" in lines and "sg-netctl metered eth0 yes" in calls(),
+      (code, lines))
+code, lines = ctl("network", "metered", "eth0")
+check("network metered: reads the setting", code == 0 and "METERED-SET auto" in lines, (code, lines))
+code, lines = ctl("network", "metered", "nope0", "yes")
+check("network metered: sg-netctl's refusal is the answer", code != 0 and lines and lines[-1].startswith("ERROR notfound"), (code, lines))
+calls()
+code, lines = ctl("network", "metered", "eth0;rm", "yes")
+check("network metered: a bad name or value never reaches sg-netctl",
+      code == 2 and not any(c.startswith("sg-netctl") for c in calls()), (code, lines))
 
 # ---- the lock screen's picture (published into a 1733 drop for sg-lockd)
 import pwd

@@ -23,7 +23,7 @@ log() { printf '[sg-update] %s\n' "$*"; }
 # partial/, which only root may look into, so this publishes it:
 #   $STATE/plan       one line per file to fetch: FILE SIZE
 #   $STATE/progress   the same with the bytes already here: FILE SIZE DONE
-#   $STATE/state      downloading | ready | idle
+#   $STATE/state      downloading | ready | idle | metered
 STATE=${SG_UPDATE_STATE:-/run/sg-update}
 ARCHIVES=${SG_APT_ARCHIVES:-/var/cache/apt/archives}
 
@@ -52,13 +52,33 @@ make_plan() {
     rm -rf "$_empty"
 }
 
+# A metered connection (vpn2): as Windows Update does, the updates are looked for but not
+# downloaded while the network is metered -- set so in Settings > Network (NetworkManager's
+# connection.metered), or NetworkManager's own guess for a phone's hotspot or mobile broadband.
+# "sg-update-prepare --even-metered" (sg-update-download.service: Settings > Updates' Download
+# button) downloads anyway.
+EVEN_METERED=${SG_UPDATE_EVEN_METERED:-}
+[ "${1:-}" = --even-metered ] && EVEN_METERED=1
+DEFERRED=
+metered() {
+    [ "$EVEN_METERED" = 1 ] && return 1
+    [ "${SG_MUTANT:-}" = NO_METERED_WAIT ] && return 1
+    # NetworkManager's Metered: 1 yes, 3 guessed yes (2 and 4: no; 0: unknown)
+    _m=$(${SG_BUSCTL:-busctl} get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager \
+        org.freedesktop.NetworkManager Metered 2>/dev/null) || return 1
+    case "$_m" in "u 1"|"u 3") return 0 ;; esac
+    return 1
+}
+
 mkdir -p "$STATE"
 chmod 755 "$STATE"
 WATCH=
 finish() {
     if [ -n "$WATCH" ]; then kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; fi
     write_progress
-    if [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then echo ready; else echo idle; fi | publish state
+    if [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then echo ready
+    elif [ -n "$DEFERRED" ]; then echo metered
+    else echo idle; fi | publish state
 }
 trap finish EXIT
 
@@ -150,6 +170,11 @@ fi
 pk refresh || log "PackageKit could not refresh every package list; going on with the lists here"
 
 make_plan
+if metered; then
+    DEFERRED=1
+    log "the network is metered: the updates wait for a network that is not metered"
+    exit 0
+fi
 echo downloading | publish state
 ( while :; do write_progress; sleep 1; done ) &
 WATCH=$!
