@@ -27,6 +27,9 @@
  *     UNMAP <letter>                           -> OK | ERR ...
  *     LOGON <server> <share> <user> <password> -> OK <path> | ERR ...
  *     LOGOFF <server> <share>                  -> OK | ERR ...
+ *     CRED <server> <user> <password>          -> OK | ERR ...
+ *     UNCRED <server>                          -> OK | ERR ...
+ *     FORGET                                   -> OK
  *
  * LOGON is Windows' "Enter network credentials" (net use /user:, a share
  * that refuses a guest): the share is mounted with that name and password
@@ -39,6 +42,15 @@
  * password reaches mount.cifs in a credentials file readable by root alone,
  * removed at once -- never on a command line. The password is the rest of
  * the line after the fourth tab.
+ *
+ * CRED hands over a name and password Credential Manager keeps for a server
+ * (advapi32's CredWrite, and every saved one at sign-in), as Windows' LSA has
+ * the logon session's credentials: a program that opens \\server\share
+ * directly, with no drive mapped, is connected with them when the server
+ * refuses a guest -- not only File Explorer, net use and mapped drives. They
+ * are kept in root's kernel keyring (memory only, readable by root alone),
+ * one key per user and server; UNCRED forgets one (CredDelete), FORGET all of
+ * the user's (sign-out).
  *
  * Root may also run it directly for a user (the PAM session helper does):
  *     sg-netmountd --uid UID MAP H dc1 home alice
@@ -58,10 +70,12 @@
 #include <pwd.h>
 #include <resolv.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -299,6 +313,98 @@ static void user_path(uid_t uid, const char *server, const char *share, char *pa
     snprintf(path, plen, "%s/%u/unc/%s/%s", USER_ROOT, (unsigned)uid, server, share);
 }
 
+/* Saved credentials, as keys of type "user" in root's user keyring: "sg-netcred:<uid>:<server>",
+ * the payload "<user>\n<password>". */
+#define KEY_SPEC_USER_KEYRING_ -4
+#define KEYCTL_SEARCH_ 10
+#define KEYCTL_READ_ 11
+#define KEYCTL_SETPERM_ 5
+#define KEYCTL_UNLINK_ 9
+#define KEYCTL_INVALIDATE_ 21
+#define KEYCTL_DESCRIBE_ 6
+#define KEY_POS_ALL_ 0x3f000000
+#define KEY_USR_ALL_ 0x003f0000
+
+static void cred_desc(uid_t uid, const char *server, char *desc, size_t len)
+{
+    snprintf(desc, len, "sg-netcred:%u:%s", (unsigned)uid, server);
+}
+
+static long cred_find(const char *desc)
+{
+    return syscall(SYS_keyctl, KEYCTL_SEARCH_, KEY_SPEC_USER_KEYRING_, "user", desc, 0);
+}
+
+static void cred_drop(long key)
+{
+    if (syscall(SYS_keyctl, KEYCTL_INVALIDATE_, key))
+        syscall(SYS_keyctl, KEYCTL_UNLINK_, key, KEY_SPEC_USER_KEYRING_);
+}
+
+/* the name and password saved for uid and server: 0 when there are some */
+static int cred_load(uid_t uid, const char *server, char *user, size_t ulen, char *password, size_t plen)
+{
+    char desc[300], payload[1024], *nl;
+    long key, n;
+
+    cred_desc(uid, server, desc, sizeof(desc));
+    if ((key = cred_find(desc)) < 0) return -1;
+    if ((n = syscall(SYS_keyctl, KEYCTL_READ_, key, payload, sizeof(payload) - 1)) < 0) return -1;
+    if (n > (long)sizeof(payload) - 1) n = sizeof(payload) - 1;
+    payload[n] = 0;
+    if (!(nl = strchr(payload, '\n'))) { memset(payload, 0, sizeof(payload)); return -1; }
+    *nl = 0;
+    snprintf(user, ulen, "%s", payload);
+    snprintf(password, plen, "%s", nl + 1);
+    memset(payload, 0, sizeof(payload));
+    return 0;
+}
+
+/* every key of uid's: dropped (FORGET, a sign-out), or counted */
+static int cred_each(uid_t uid, int drop)
+{
+    int32_t ids[1024];
+    char desc[400], want[64];
+    long n, i, d;
+
+    snprintf(want, sizeof(want), ";sg-netcred:%u:", (unsigned)uid);
+    int count = 0;
+
+    if ((n = syscall(SYS_keyctl, KEYCTL_READ_, KEY_SPEC_USER_KEYRING_, ids, sizeof(ids))) <= 0) return 0;
+    if (n > (long)sizeof(ids)) n = sizeof(ids);
+    for (i = 0; i < n / (long)sizeof(ids[0]); i++) {
+        /* "user;<uid>;<gid>;<perm>;<description>" */
+        if ((d = syscall(SYS_keyctl, KEYCTL_DESCRIBE_, (long)ids[i], desc, sizeof(desc) - 1)) <= 0) continue;
+        desc[d < (long)sizeof(desc) - 1 ? d : (long)sizeof(desc) - 1] = 0;
+        if (strncmp(desc, "user;", 5) || !strstr(desc, want)) continue;
+        if (drop) cred_drop(ids[i]);
+        count++;
+    }
+    return count;
+}
+
+static int cred_save(uid_t uid, char *server, const char *user, const char *password)
+{
+    char desc[300], payload[1024];
+    long key;
+    int n;
+
+    lower(server);
+    cred_desc(uid, server, desc, sizeof(desc));
+    /* a user keeps a few dozen at most: root's keyring has no quota to stop a flood */
+    if (cred_find(desc) < 0 && cred_each(uid, 0) >= 64) { errno = ENOSPC; return -1; }
+    if ((n = snprintf(payload, sizeof(payload), "%s\n%s", user, password)) >= (int)sizeof(payload)) { errno = E2BIG; return -1; }
+    key = syscall(SYS_add_key, "user", desc, payload, (size_t)n, KEY_SPEC_USER_KEYRING_);
+    memset(payload, 0, sizeof(payload));
+    if (key < 0) return -1;
+    /* root alone: the possessor and the owner, nobody else */
+    syscall(SYS_keyctl, KEYCTL_SETPERM_, key, KEY_POS_ALL_ | KEY_USR_ALL_);
+    return 0;
+}
+
+static int do_logon(uid_t uid, char *server, char *share, const char *user, const char *password,
+                    char *path, size_t plen);
+
 /* Mount //server/share for uid (its ticket, or as a guest), unless it is
  * mounted already -- or uid has a connection of its own to it (LOGON). */
 static int do_mount(uid_t uid, char *server, char *share, char *path, size_t plen)
@@ -336,8 +442,21 @@ static int do_mount(uid_t uid, char *server, char *share, char *path, size_t ple
             ok = !run_mount(unc, path, opts);
         }
         if (!ok) {
+            char user[256], password[512];
             rmdir(path);
             errno = mount_error == ENOENT ? ENOENT : EACCES;
+            /* refused: the name and password saved for the server, as Windows' redirector uses
+             * Credential Manager's for any program (i0976) */
+#ifndef SG_MUTANT_NO_SAVED_CRED_MOUNT
+            if (errno == EACCES) {
+                if (!cred_load(uid, server, user, sizeof(user), password, sizeof(password))) {
+                    int r = do_logon(uid, server, share, user, password, path, plen);
+                    memset(password, 0, sizeof(password));
+                    return r;
+                }
+                errno = EACCES;     /* not the keyring's ENOKEY */
+            }
+#endif
             return -1;
         }
     }
@@ -432,6 +551,26 @@ static int handle(uid_t uid, char *line)
         reply("OK %s", path);
         return 0;
     }
+    if (!strncmp(line, "CRED\t", 5)) {
+        /* as LOGON: the password is the rest of the line */
+        char *f[3], *p = line + 5;
+        int r;
+        for (i = 0; i < 2; i++) {
+            f[i] = p;
+            if (!(p = strchr(p, '\t'))) { memset(line, 0, strlen(line) + 1); reply("ERR %d bad request", EINVAL); return 0; }
+            *p++ = 0;
+        }
+        f[2] = p;
+        if (!valid_server(f[0]) || !f[1][0] || strlen(f[1]) > 200 || strpbrk(f[1], ",=\n")) {
+            memset(line, 0, strlen(line) + 1);
+            reply("ERR %d bad name", EINVAL);
+            return 0;
+        }
+        r = cred_save(uid, f[0], f[1], f[2]);
+        memset(line, 0, strlen(line) + 1);
+        if (r) reply("ERR %d cannot keep it", errno); else reply("OK");
+        return 0;
+    }
     for (tok = strtok_r(line, "\t", &save); tok && argc < 16; tok = strtok_r(NULL, "\t", &save))
         argv[argc++] = tok;
     if (!argc) return 0;
@@ -475,6 +614,21 @@ static int handle(uid_t uid, char *line)
         user_path(uid, argv[1], argv[2], path, sizeof(path));
         if (is_mounted(path) && umount2(path, MNT_DETACH)) { reply("ERR %d cannot disconnect", errno); return 0; }
         rmdir(path);
+        reply("OK");
+        return 0;
+    }
+    if (!strcmp(argv[0], "UNCRED") && argc == 2) {
+        char desc[300];
+        long key;
+        if (!valid_server(argv[1])) { reply("ERR %d bad name", EINVAL); return 0; }
+        lower(argv[1]);
+        cred_desc(uid, argv[1], desc, sizeof(desc));
+        if ((key = cred_find(desc)) >= 0) cred_drop(key);
+        reply("OK");
+        return 0;
+    }
+    if (!strcmp(argv[0], "FORGET") && argc == 1) {
+        cred_each(uid, 1);
         reply("OK");
         return 0;
     }

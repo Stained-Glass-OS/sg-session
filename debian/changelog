@@ -1,3 +1,20 @@
+sg-session (0.1.0-307) unstable; urgency=medium
+
+  * A program that opens \\server\share\file directly -- no drive mapped,
+    not File Explorer -- is connected with the name and password Credential
+    Manager keeps for the server, as Windows' redirector does (net4, ledger
+    i0976). sg-netmountd takes CRED/UNCRED/FORGET: wine-sg 10.0-1235's
+    advapi32 hands a domain credential kept for a computer over when it is
+    written and at sign-in, and forgets it when it is deleted; MOUNT, refused
+    as a guest, then connects with it for that user alone. The credentials
+    are kept in root's kernel keyring (memory only, root's alone, 64 per
+    user; sg-netmountd@ now KeyringMode=shared to reach it), never in a file,
+    and forgotten at sign-out (the drives drop-in). Gate
+    netmount-savedcred-test.sh (QA VM; fails on 0.1.0-306, mutant
+    SG_MUTANT_NO_SAVED_CRED_MOUNT).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 06:40:00 -0800
+
 sg-session (0.1.0-306) unstable; urgency=medium
 
   * A share the file server does not have is "The network name cannot be

@@ -7,3 +7,8 @@ ExecStart=/usr/libexec/stained-glass/sg-netmountd
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
+# The names and passwords Credential Manager hands over (CRED) are keys in
+# root's user keyring; a service's own keyring (KeyringMode=private, the
+# default) does not reach it, and a key made from there could be neither read
+# back nor kept from others' view.
+KeyringMode=shared
