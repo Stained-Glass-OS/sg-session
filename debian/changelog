@@ -1,3 +1,18 @@
+sg-session (0.1.0-309) unstable; urgency=medium
+
+  * Settings > Mouse, Touchpad and Typing reach the pointer and keyboard
+    (settings1, ledger i1110-i1112). sg-settingsctl input grows: "speed
+    mouse|touchpad 1..20" (Windows' mouse speed, 10 the middle), "touchpad
+    on|with-mouse|tap|tap-drag|two-finger-scroll yes|no" and "repeat MS
+    RATE" (a held key), all kept in input.conf for the compositor
+    (sg-compositor 0.2.0+sg86 applies them); "input" reports SPEED,
+    TOUCHPAD (present, as libinput tells a touchpad: a finger tool and
+    multi-touch positions, not a touch screen) and REPEAT. Tapping to click
+    is on unless turned off, as on Windows. test/settingsctl-test.py: 5 new
+    checks.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 12:54:43 -0800
+
 sg-session (0.1.0-308) unstable; urgency=medium
 
   * Metered connections, as on Windows (vpn2, ledger i1074). sg-netctl

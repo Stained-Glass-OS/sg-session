@@ -38,9 +38,20 @@
 #   sg-settingsctl bluetooth scan [SECONDS]            (then lists, as above)
 #   sg-settingsctl input
 #       SCROLL mouse|touchpad <natural yes|no>
+#       SPEED mouse|touchpad <1..20>          (Windows' mouse speed, 10 the middle)
+#       TOUCHPAD <present yes|no>\t<on yes|no>\t<on with a mouse yes|no>\t<tap yes|no>\t
+#                <tap and drag yes|no>\t<two-finger scroll yes|no>
+#       REPEAT <delay ms>\t<rate per second>
 #   sg-settingsctl input natural mouse|touchpad yes|no
 #       the scrolling direction, kept in input.conf for the compositor, which
 #       applies it to every mouse and touchpad (natural off by default)
+#   sg-settingsctl input speed mouse|touchpad 1..20
+#   sg-settingsctl input touchpad on|with-mouse|tap|tap-drag|two-finger-scroll yes|no
+#       Settings > Mouse and Touchpad: the pointer's speed, and the touchpad's
+#       switches (tapping to click on unless turned off, as on Windows)
+#   sg-settingsctl input repeat DELAY_MS RATE
+#       a held key (Settings > Typing): Windows' KeyboardDelay 0..3 is
+#       250..1000 ms, KeyboardSpeed 0..31 about 2.5..30 per second
 #   sg-settingsctl display
 #       OUTPUT <name>\t<WxH@Hz>\t<scale>\t<description>
 #       MODE <name>\t<WxH@Hz>\t<current yes|no>\t<preferred yes|no>
@@ -1943,33 +1954,97 @@ def input_conf_path():
     return os.path.join(base, "stained-glass", "input.conf")
 
 
-def input_settings(args):
-    """The scrolling direction of mice and touchpads (Settings > Mouse): the
-    compositor reads input.conf (natural_mouse=, natural_touchpad=). Natural
-    scrolling is off unless chosen, as David wants it (2026-11-13)."""
-    conf = {"natural_mouse": "0", "natural_touchpad": "0"}
+INPUT_DEFAULTS = {"natural_mouse": "0", "natural_touchpad": "0", "mouse_speed": "10", "touchpad_speed": "10",
+                  "touchpad": "1", "touchpad_with_mouse": "1", "tap": "1", "tap_drag": "1",
+                  "two_finger_scroll": "1", "repeat_delay": "600", "repeat_rate": "25"}
+INPUT_RANGES = {"mouse_speed": (1, 20), "touchpad_speed": (1, 20), "repeat_delay": (100, 2000), "repeat_rate": (1, 60)}
+TOUCHPAD_SWITCHES = {"on": "touchpad", "with-mouse": "touchpad_with_mouse", "tap": "tap", "tap-drag": "tap_drag",
+                     "two-finger-scroll": "two_finger_scroll"}
+
+
+def has_touchpad():
+    """A touchpad among the input devices, as libinput tells one: a finger
+    tool and multi-touch positions, and not a touch screen (INPUT_PROP_DIRECT).
+    SG_INPUT_DEVICES names another list (the gate's)."""
+    try:
+        with open(os.environ.get("SG_INPUT_DEVICES") or "/proc/bus/input/devices") as f:
+            text = f.read()
+    except OSError:
+        return False
+    for block in text.split("\n\n"):
+        bits = {}
+        for line in block.splitlines():
+            m = re.match(r"^B: (PROP|KEY|ABS)=([0-9a-f ]+)$", line.strip())
+            if m:
+                words = m.group(2).split()
+                bits[m.group(1)] = sum(int(w, 16) << (64 * i) for i, w in enumerate(reversed(words)))
+        key, absb, prop = bits.get("KEY", 0), bits.get("ABS", 0), bits.get("PROP", 0)
+        # BTN_TOOL_FINGER 0x145, ABS_MT_POSITION_X 0x35, INPUT_PROP_DIRECT 1
+        if key >> 0x145 & 1 and absb >> 0x35 & 1 and not prop >> 1 & 1:
+            return True
+    return False
+
+
+def read_input_conf():
+    conf = dict(INPUT_DEFAULTS)
     try:
         with open(input_conf_path()) as f:
             for line in f:
                 k, _, v = line.strip().partition("=")
-                if k in conf:
-                    conf[k] = "1" if v.strip() == "1" else "0"
+                v = v.strip()
+                if k in INPUT_RANGES:
+                    lo, hi = INPUT_RANGES[k]
+                    if v.isdigit() and lo <= int(v) <= hi:
+                        conf[k] = v
+                elif k in conf:
+                    conf[k] = "1" if v == "1" else "0"
     except OSError:
         pass
+    return conf
+
+
+def write_input_conf(conf):
+    path = input_conf_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("".join("%s=%s\n" % kv for kv in sorted(conf.items())))
+    os.replace(tmp, path)
+
+
+def input_settings(args):
+    """Settings > Mouse, Touchpad and Typing: what only the compositor can do
+    -- the scrolling direction, the pointer's speed, the touchpad's switches,
+    a held key's repeat -- kept in input.conf, which it reads within a second.
+    Natural scrolling is off unless chosen, as David wants it (2026-11-13);
+    a touchpad taps to click unless that is turned off, as Windows' do."""
+    conf = read_input_conf()
     if not args:
-        return ["SCROLL mouse\t%s" % yn(conf["natural_mouse"] == "1"),
-                "SCROLL touchpad\t%s" % yn(conf["natural_touchpad"] == "1")]
+        y = lambda k: yn(conf[k] == "1")
+        return ["SCROLL mouse\t%s" % y("natural_mouse"),
+                "SCROLL touchpad\t%s" % y("natural_touchpad"),
+                "SPEED mouse\t%s" % conf["mouse_speed"],
+                "SPEED touchpad\t%s" % conf["touchpad_speed"],
+                "TOUCHPAD %s\t%s\t%s\t%s\t%s\t%s" % (yn(has_touchpad()), y("touchpad"), y("touchpad_with_mouse"),
+                                                    y("tap"), y("tap_drag"), y("two_finger_scroll")),
+                "REPEAT %s\t%s" % (conf["repeat_delay"], conf["repeat_rate"])]
     if len(args) == 3 and args[0] == "natural":
         which = one_of(args[1], ("mouse", "touchpad"), "device")
         conf["natural_" + which] = "1" if one_of(args[2], ("yes", "no"), "natural") == "yes" else "0"
-        path = input_conf_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            f.write("".join("%s=%s\n" % kv for kv in sorted(conf.items())))
-        os.replace(tmp, path)
-        return []
-    raise Fail("invalid", "usage: input [natural mouse|touchpad yes|no]")
+    elif len(args) == 3 and args[0] == "speed":
+        which = one_of(args[1], ("mouse", "touchpad"), "device")
+        conf[which + "_speed"] = str(integer(args[2], 1, 20, "speed"))
+    elif len(args) == 3 and args[0] == "touchpad":
+        key = TOUCHPAD_SWITCHES[one_of(args[1], tuple(TOUCHPAD_SWITCHES), "switch")]
+        conf[key] = "1" if one_of(args[2], ("yes", "no"), "value") == "yes" else "0"
+    elif len(args) == 3 and args[0] == "repeat":
+        conf["repeat_delay"] = str(integer(args[1], 100, 2000, "delay"))
+        conf["repeat_rate"] = str(integer(args[2], 1, 60, "rate"))
+    else:
+        raise Fail("invalid", "usage: input [natural mouse|touchpad yes|no | speed mouse|touchpad 1..20 | "
+                   "touchpad on|with-mouse|tap|tap-drag|two-finger-scroll yes|no | repeat DELAY_MS RATE]")
+    write_input_conf(conf)
+    return []
 
 
 def keyboard_paths():

@@ -578,6 +578,48 @@ code, lines = ctl("input", "natural", "pen", "yes")
 check("input refuses another device", code == 2, lines)
 ctl("input", "natural", "touchpad", "no")
 
+# ---- the pointer's speed, the touchpad, a held key (Settings > Mouse, Touchpad,
+# Typing): Windows' values, kept in input.conf for the compositor; a touchpad
+# taps to click unless turned off, as on Windows
+code, lines = ctl("input")
+check("input: speeds in the middle, the touchpad on and tapping, keys repeating as before",
+      code == 0 and "SPEED mouse\t10" in lines and "SPEED touchpad\t10" in lines
+      and any(l.startswith("TOUCHPAD ") and l.endswith("\tyes\tyes\tyes\tyes\tyes") for l in lines)
+      and "REPEAT 600\t25" in lines, lines)
+code, lines = ctl("input", "speed", "mouse", "15")
+code2, lines2 = ctl("input", "repeat", "250", "30")
+code3, lines3 = ctl("input", "touchpad", "tap", "no")
+with open(os.path.join(ENV["XDG_CONFIG_HOME"], "stained-glass", "input.conf")) as f:
+    ic = f.read()
+code4, lines4 = ctl("input")
+check("input speed/repeat/touchpad tap: input.conf for the compositor",
+      code == code2 == code3 == 0 and "mouse_speed=15" in ic and "repeat_delay=250" in ic and "repeat_rate=30" in ic
+      and "tap=0" in ic and "touchpad_speed=10" in ic and "SPEED mouse\t15" in lines4 and "REPEAT 250\t30" in lines4
+      and any(l.startswith("TOUCHPAD ") and "\tyes\tyes\tno\t" in l for l in lines4), (ic, lines4))
+code, lines = ctl("input", "speed", "mouse", "21")
+code2, lines2 = ctl("input", "repeat", "10", "30")
+code3, lines3 = ctl("input", "touchpad", "fly", "yes")
+check("input refuses a speed past 20, a delay under 100 ms and an unknown switch",
+      code == code2 == code3 == 2, (lines, lines2, lines3))
+# a touchpad is told apart from a mouse and a touch screen as libinput does
+devs = os.path.join(tmp, "input-devices")
+MOUSE = "I: Bus=0003\nN: Name=\"Mouse\"\nB: PROP=0\nB: KEY=1f0000 0 0 0 0\nB: REL=1943\n"
+SCREEN = ("I: Bus=0018\nN: Name=\"Touchscreen\"\nB: PROP=2\nB: KEY=400 0 0 0 0 0\n"
+          "B: ABS=6608000 3\n")
+PAD = ("I: Bus=0018\nN: Name=\"SYNA Touchpad\"\nB: PROP=5\nB: KEY=e520 10000 0 0 0 0\n"
+       "B: ABS=2e0800000000003\n")
+for text, want in ((MOUSE + "\n" + SCREEN, "no"), (MOUSE + "\n" + PAD, "yes")):
+    with open(devs, "w") as f:
+        f.write(text)
+    os.environ["SG_INPUT_DEVICES"] = devs
+    ENV["SG_INPUT_DEVICES"] = devs
+    code, lines = ctl("input")
+    check("input: a touchpad is %s" % ("found" if want == "yes" else "not found among a mouse and a touch screen"),
+          any(l.startswith("TOUCHPAD %s\t" % want) for l in lines), lines)
+ctl("input", "speed", "mouse", "10")
+ctl("input", "repeat", "600", "25")
+ctl("input", "touchpad", "tap", "yes")
+
 # ---- screen rotation (David 2026-10-07: a tablet turns its screen, or not)
 code, lines = ctl("display")
 check("display: the output's orientation", "TRANSFORM Virtual-1\tnormal" in lines, lines)
