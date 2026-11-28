@@ -620,6 +620,25 @@ ctl("input", "speed", "mouse", "10")
 ctl("input", "repeat", "600", "25")
 ctl("input", "touchpad", "tap", "yes")
 
+# ---- Storage Sense's Recycle Bin half: items deleted more than N days ago go
+trash = os.path.join(ENV["XDG_CONFIG_HOME"], "..", "data", "Trash")
+ENV["XDG_DATA_HOME"] = os.path.join(ENV["XDG_CONFIG_HOME"], "..", "data")
+os.makedirs(os.path.join(trash, "info")); os.makedirs(os.path.join(trash, "files", "olddir"))
+for name, date in (("old.txt", "2020-01-02T03:04:05"), ("olddir", "2020-01-02T03:04:05"), ("new.txt", "2099-01-01T00:00:00")):
+    with open(os.path.join(trash, "info", name + ".trashinfo"), "w") as f:
+        f.write("[Trash Info]\nPath=/home/x/%s\nDeletionDate=%s\n" % (name, date))
+for p_ in ("old.txt", "new.txt", os.path.join("olddir", "inner.txt")):
+    with open(os.path.join(trash, "files", p_), "w") as f:
+        f.write("x" * 100)
+code, lines = ctl("storage", "trash", "30")
+check("storage trash 30: the items deleted long ago go, the new one stays",
+      code == 0 and "TRASHED 2\t200" in lines and not os.path.exists(os.path.join(trash, "files", "old.txt"))
+      and not os.path.exists(os.path.join(trash, "files", "olddir"))
+      and os.path.exists(os.path.join(trash, "files", "new.txt"))
+      and os.path.exists(os.path.join(trash, "info", "new.txt.trashinfo")), lines)
+code, lines = ctl("storage", "trash", "0")
+check("storage trash refuses 0 days", code == 2, lines)
+
 # ---- screen rotation (David 2026-10-07: a tablet turns its screen, or not)
 code, lines = ctl("display")
 check("display: the output's orientation", "TRANSFORM Virtual-1\tnormal" in lines, lines)

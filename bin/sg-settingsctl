@@ -52,6 +52,9 @@
 #   sg-settingsctl input repeat DELAY_MS RATE
 #       a held key (Settings > Typing): Windows' KeyboardDelay 0..3 is
 #       250..1000 ms, KeyboardSpeed 0..31 about 2.5..30 per second
+#   sg-settingsctl storage trash DAYS
+#       Storage Sense: what lies in the user's Trash for more than DAYS days goes for good
+#       TRASHED <items>\t<bytes>
 #   sg-settingsctl display
 #       OUTPUT <name>\t<WxH@Hz>\t<scale>\t<description>
 #       MODE <name>\t<WxH@Hz>\t<current yes|no>\t<preferred yes|no>
@@ -2146,7 +2149,67 @@ def network(args):
     return [l for l in lines[:-1] if l.startswith(("METERED ", "METERED-SET "))]
 
 
-COMMANDS = {"input": input_settings, "keyboard": keyboard, "sound": sound, "media": media, "bluetooth": bluetooth, "display": display, "nightlight": nightlight,
+def trash_dir():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "Trash")
+
+
+def storage(args):
+    """Storage Sense's half for the Recycle Bin (Settings > Storage, "Delete
+    files in my recycle bin if they have been there for over N days"): what
+    Wine and Linux programs deleted lies in the user's own freedesktop Trash;
+    every item deleted more than DAYS days ago (its .trashinfo DeletionDate)
+    goes for good. Only this account's home Trash is touched.
+    Answers TRASHED <items>\t<bytes>."""
+    if len(args) != 2 or args[0] != "trash":
+        raise Fail("invalid", "usage: storage trash DAYS")
+    days = integer(args[1], 1, 3650, "days")
+    import datetime
+    cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+    info_dir = os.path.join(trash_dir(), "info")
+    files_dir = os.path.join(trash_dir(), "files")
+    items = size = 0
+    try:
+        names = os.listdir(info_dir)
+    except OSError:
+        names = []
+    for n in names:
+        if not n.endswith(".trashinfo"):
+            continue
+        info = os.path.join(info_dir, n)
+        when = None
+        try:
+            with open(info, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.startswith("DeletionDate="):
+                        when = datetime.datetime.strptime(line.strip()[13:32], "%Y-%m-%dT%H:%M:%S")
+        except (OSError, ValueError):
+            continue
+        if when is None or when > cutoff:
+            continue
+        item = os.path.join(files_dir, n[:-len(".trashinfo")])
+        if os.path.lexists(item) and os.path.realpath(os.path.dirname(item)) != os.path.realpath(files_dir):
+            continue
+        try:
+            if os.path.isdir(item) and not os.path.islink(item):
+                for root, _dirs, fs in os.walk(item):
+                    for x in fs:
+                        try:
+                            size += os.lstat(os.path.join(root, x)).st_size
+                        except OSError:
+                            pass
+                shutil.rmtree(item)
+            elif os.path.lexists(item):
+                size += os.lstat(item).st_size
+                os.unlink(item)
+            os.unlink(info)
+            items += 1
+        except OSError:
+            pass
+    return ["TRASHED %d\t%d" % (items, size)]
+
+
+COMMANDS = {"storage": storage, "input": input_settings, "keyboard": keyboard, "sound": sound, "media": media, "bluetooth": bluetooth, "display": display, "nightlight": nightlight,
             "power": power, "updates": updates, "network": network, "session-start": session_start,
             "sleep-caps": sleep_caps, "sleep": sleep_now, "shutdown": shutdown_now,
             "lockscreen": lockscreen, "look": look, "display-scale": display_scale,

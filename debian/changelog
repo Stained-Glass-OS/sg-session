@@ -1,3 +1,13 @@
+sg-session (0.1.0-310) unstable; urgency=medium
+
+  * Storage Sense's Recycle Bin half (settings1, ledger i1115): sg-settingsctl
+    storage trash DAYS removes what lies in the user's own freedesktop Trash
+    for more than DAYS days (its DeletionDate), as Windows' Storage Sense
+    empties old Recycle Bin items; answers TRASHED <items> <bytes>.
+    test/settingsctl-test.py: 2 new checks.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 13:57:45 -0800
+
 sg-session (0.1.0-309) unstable; urgency=medium
 
   * Settings > Mouse, Touchpad and Typing reach the pointer and keyboard
