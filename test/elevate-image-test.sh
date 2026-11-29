@@ -49,6 +49,7 @@ int main(int argc, char **argv)
     FILE *f;
 
     g_log = stdout;
+    g_launch_prefix = "$P";   /* the machine's prefix (i1153) */
     /* the folder and the file closed to this account, after the person opened them */
     chmod("$P/drive_c/users/p/closed", 0);
     chmod("$P/drive_c/users/p/open/Private.exe", 0);

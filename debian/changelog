@@ -1,3 +1,26 @@
+sg-session (0.1.0-315) unstable; urgency=medium
+
+  * elev3 (ledger i1153, security): an elevated program runs in the
+    machine's prefix, always, and the permission prompt shows the file that
+    runs. sg-brokerd honoured the requester's WINEPREFIX: a requester could
+    name a "shared" prefix of its own whose C:\windows\system32\cmd.exe,
+    registry and wineserver were its own while the prompt showed a system
+    program. A drive path named in another prefix is now shown and run by
+    its true name (the file sg-elevate opened as the person), or refused
+    before any prompt; a bare or relative name gets its full name, as
+    CreateProcess finds it. test/elevate-prefix-test.sh.
+  * elev3 (i1099 b): a document the SYSTEM account cannot read -- msiexec's
+    package, a .reg for regedit, a script for cmd or powershell -- opens
+    from the person's own open file (copied into the SYSTEM account's
+    folder), as elev2's hand-over did for the program. Only that file;
+    nothing is opened up. test/elevate-doc-test.sh.
+  * elev3 (i1099 c): such copies are made before the prompt, which shows
+    their verified publisher (the existing trust policy) instead of
+    "Publisher: Unknown"; the file checked is the file that runs.
+    consent-describe-test.sh case 11.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 18:30:00 -0800
+
 sg-session (0.1.0-314) unstable; urgency=medium
 
   * linux2 (ledger i0708): the lab account (sguser) has a profile of its

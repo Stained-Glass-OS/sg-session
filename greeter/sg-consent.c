@@ -268,6 +268,37 @@ static void program_name( char *out, size_t size )
     out[n] = 0;
 }
 
+/* i1099 (c): the copy the broker made of a file this account cannot read
+ * (the program, or the document it opens), for the name the command gives it:
+ * SG_CONSENT_COPYn for SG_CONSENT_COPYn_OF. The signature checked is the
+ * copy's -- the very file that then runs -- as Windows checks the file it is
+ * asked to run. */
+static BOOL copy_for( const WCHAR *name, WCHAR *copy, DWORD cch )
+{
+#ifndef SG_MUTANT_CONSENT_NO_COPY
+    WCHAR of[MAX_PATH], key[32];
+    int i;
+
+    for (i = 1; i <= 2; i++)
+    {
+        swprintf( key, ARRAYSIZE(key), L"SG_CONSENT_COPY%d_OF", i );
+        if (!GetEnvironmentVariableW( key, of, ARRAYSIZE(of) ) || lstrcmpiW( of, name )) continue;
+        swprintf( key, ARRAYSIZE(key), L"SG_CONSENT_COPY%d", i );
+        if (GetEnvironmentVariableW( key, copy, cch ) && copy[0]) return TRUE;
+    }
+#else
+    (void)name; (void)copy; (void)cch;
+#endif
+    return FALSE;
+}
+
+static BOOL is_file_or_copy( const WCHAR *name )
+{
+    WCHAR copy[MAX_PATH];
+    DWORD attr = GetFileAttributesW( name );
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) || copy_for( name, copy, MAX_PATH );
+}
+
 /* The file the request would run, from the command: a quoted first word, else
  * the shortest run of words that names a file (C:\Program Files\x.exe -a, as
  * CreateProcess reads it), else a bare name on the search path. For msiexec,
@@ -275,7 +306,6 @@ static void program_name( char *out, size_t size )
 static BOOL program_file( WCHAR *out, DWORD cch )
 {
     WCHAR cmd[1024], *p, *end, save, *base;
-    DWORD attr;
 
     if (!MultiByteToWideChar( CP_ACP, 0, g_program, -1, cmd, ARRAYSIZE(cmd) )) return FALSE;
     p = cmd;
@@ -291,8 +321,7 @@ static BOOL program_file( WCHAR *out, DWORD cch )
         {
             if (*end && *end != ' ') continue;
             save = *end; *end = 0;
-            attr = GetFileAttributesW( p );
-            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) { lstrcpynW( out, p, cch ); *end = save; break; }
+            if (is_file_or_copy( p )) { lstrcpynW( out, p, cch ); *end = save; break; }
             *end = save;
             if (!*end)
             {
@@ -323,8 +352,7 @@ static BOOL program_file( WCHAR *out, DWORD cch )
             break;
         }
     }
-    attr = GetFileAttributesW( out );
-    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+    return is_file_or_copy( out );
 }
 
 /* Is the file one of the system's own programs: in the system folders,
@@ -434,10 +462,12 @@ static struct description g_desc;
 static DWORD WINAPI describe_thread( void *arg )
 {
     struct description *d = arg;
-    WCHAR path[MAX_PATH];
+    WCHAR path[MAX_PATH], copy[MAX_PATH];
+    const WCHAR *check = path;
     char who[256];
 
     if (!program_file( path, MAX_PATH )) return 0;
+    if (copy_for( path, copy, MAX_PATH )) check = copy;
     WideCharToMultiByte( CP_ACP, 0, PathFindFileNameW( path ), -1, d->name, sizeof(d->name), NULL, NULL );
     {   /* the gate: a verification as slow as a large installer's first read */
         char delay[16];
@@ -446,13 +476,13 @@ static DWORD WINAPI describe_thread( void *arg )
     if (is_system_file( path ))
         snprintf( d->publisher, sizeof(d->publisher), "Publisher: Stained Glass (part of the system)" );
 #ifndef SG_MUTANT_CONSENT_TRUSTS_UNSIGNED
-    else if (verified_publisher( path, who, sizeof(who) ))
+    else if (verified_publisher( check, who, sizeof(who) ))
 #else
     else if (lstrcpyA( who, "anyone" ))
 #endif
     {
         snprintf( d->publisher, sizeof(d->publisher), "Verified publisher: %s", who );
-        file_description( path, d->name, sizeof(d->name) );
+        file_description( check, d->name, sizeof(d->name) );
     }
     else
         snprintf( d->publisher, sizeof(d->publisher), "Publisher: Unknown" );

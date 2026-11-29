@@ -96,4 +96,53 @@ static inline int sg_image_canonical(const char *path, char *out, size_t n)
     return 1;
 }
 
+/* The argument of a request that names a document the program opens, as
+ * Windows elevation commonly gets them (i1099 b): the package of msiexec
+ * (/i /a /x /f... /p /update /package, then the file), the .reg file regedit
+ * imports (not an export: /e /a write), the script cmd runs (/c or /k, then
+ * a .bat or .cmd) and the one powershell or pwsh runs (-File). ARGV[0] is the
+ * program (a Windows path or name), ARGC counted from it. Its index, or 0.
+ * Only a drive path counts; sg-elevate and the broker each work it out. */
+static inline int sg_doc_arg(char *const *argv, int argc)
+{
+    const char *prog = argv[0], *s, *a;
+    char base[16];
+    size_t n;
+    int i;
+
+    for (s = prog; *s; s++) if (*s == '\\' || *s == '/') prog = s + 1;
+    n = strlen(prog);
+    if (n > 4 && !strcasecmp(prog + n - 4, ".exe")) n -= 4;
+    if (!n || n >= sizeof(base)) return 0;
+    memcpy(base, prog, n); base[n] = 0;
+#define SG_DOC_DRIVE(x) ((((x)[0] | 0x20) >= 'a' && ((x)[0] | 0x20) <= 'z') && (x)[1] == ':' && ((x)[2] == '\\' || (x)[2] == '/'))
+    for (i = 1; i < argc; i++) {
+        a = argv[i];
+        if (!strcasecmp(base, "msiexec")) {
+            if ((a[0] == '/' || a[0] == '-') && (!strcasecmp(a + 1, "i") || !strcasecmp(a + 1, "a") ||
+                 !strcasecmp(a + 1, "x") || !strcasecmp(a + 1, "uninstall") || !strcasecmp(a + 1, "p") ||
+                 !strcasecmp(a + 1, "update") || !strcasecmp(a + 1, "package") || (a[1] | 0x20) == 'f'))
+                return i + 1 < argc && SG_DOC_DRIVE(argv[i + 1]) ? i + 1 : 0;
+        } else if (!strcasecmp(base, "regedit")) {
+            if ((a[0] == '/' || a[0] == '-') && ((a[1] | 0x20) == 'e' || (a[1] | 0x20) == 'a')) return 0;
+            if (a[0] != '/' && a[0] != '-') {
+                n = strlen(a);
+                return SG_DOC_DRIVE(a) && n > 4 && !strcasecmp(a + n - 4, ".reg") ? i : 0;
+            }
+        } else if (!strcasecmp(base, "cmd")) {
+            if ((a[0] == '/' || a[0] == '-') && ((a[1] | 0x20) == 'c' || (a[1] | 0x20) == 'k') && !a[2]) {
+                if (i + 1 >= argc) return 0;
+                a = argv[i + 1]; n = strlen(a);
+                return SG_DOC_DRIVE(a) && n > 4 && (!strcasecmp(a + n - 4, ".bat") || !strcasecmp(a + n - 4, ".cmd"))
+                       ? i + 1 : 0;
+            }
+        } else if (!strcasecmp(base, "powershell") || !strcasecmp(base, "pwsh")) {
+            if ((a[0] == '-' || a[0] == '/') && (!strcasecmp(a + 1, "file") || !strcasecmp(a + 1, "f")))
+                return i + 1 < argc && SG_DOC_DRIVE(argv[i + 1]) ? i + 1 : 0;
+        } else return 0;
+    }
+#undef SG_DOC_DRIVE
+    return 0;
+}
+
 #endif

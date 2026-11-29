@@ -210,6 +210,26 @@ out=$(slow consent.exe 'C:\gate\signed.exe')
 out=$(slow mutant-wait.exe 'C:\gate\signed.exe')
 [ "$(v "$out" publisher)" = "Publisher: Unknown" ] \
     && pass "MUTANT CONSENT_SHORT_WAIT: 4 s, \"Publisher: Unknown\" (gate catches it)" || fail "mutant-wait: $out"
+# 11. a file the SYSTEM account cannot read (i1099 c): the broker copied it before the prompt and names
+#     the copy (SG_CONSENT_COPYn for SG_CONSENT_COPYn_OF); its signer is shown, as Windows shows the
+#     signer of the file it runs. Mutant SG_MUTANT_CONSENT_NO_COPY ("Publisher: Unknown", as before).
+"$MINGW" -O2 -mwindows -Wall -DSG_MUTANT_CONSENT_NO_COPY -o mutant-copy.exe "$HERE/greeter/sg-consent.c" $L || exit 1
+copied() { SG_CONSENT_COPY1_OF="$2" SG_CONSENT_COPY1="$3" w "$1" /describe "$2 /S"; }
+out=$(copied consent.exe 'C:\closed\Setup.exe' 'C:\gate\signed.exe')
+[ "$(v "$out" name)" = "SG Gate Tool" ] && [ "$(v "$out" publisher)" = "Verified publisher: SG Gate Publisher" ] \
+    && pass "a closed program: the signer of the broker's copy of it" || fail "closed program's copy: $out"
+out=$(copied mutant-copy.exe 'C:\closed\Setup.exe' 'C:\gate\signed.exe')
+[ "$(v "$out" publisher)" = "Verified publisher: SG Gate Publisher" ] && fail "mutant CONSENT_NO_COPY not caught" \
+    || pass "mutant SG_MUTANT_CONSENT_NO_COPY caught"
+out=$(copied consent.exe 'C:\closed\Setup.exe' 'C:\gate\unsigned.exe')
+[ "$(v "$out" name)" = "Setup.exe" ] && [ "$(v "$out" publisher)" = "Publisher: Unknown" ] \
+    && pass "an unsigned copy: as unsigned, by the name asked for" || fail "unsigned copy: $out"
+out=$(SG_CONSENT_COPY2_OF='C:\closed\pkg.msi' SG_CONSENT_COPY2='C:\gate\signed.exe' w consent.exe /describe 'msiexec.exe /i C:\closed\pkg.msi /qn')
+[ "$(v "$out" publisher)" = "Verified publisher: SG Gate Publisher" ] \
+    && pass "msiexec /i a closed package: the copy of the package is what is checked" || fail "closed package's copy: $out"
+out=$(SG_CONSENT_COPY1_OF='C:\closed\other.exe' SG_CONSENT_COPY1='C:\gate\signed.exe' w consent.exe /describe 'C:\gate\unsigned.exe')
+[ "$(v "$out" publisher)" = "Publisher: Unknown" ] && pass "a copy stands only for the name it was made for" \
+    || fail "copy for another name: $out"
 out=$(desc mutant.exe 'C:\gate\unsigned.exe')
 [ "$(v "$out" publisher)" != "Publisher: Unknown" ] \
     && pass "MUTANT CONSENT_TRUSTS_UNSIGNED: unsigned shown as verified (gate catches it)" || fail "mutant: $out"

@@ -91,7 +91,7 @@ int main(int argc, char **argv)
     int fd, i, first = 1;
     unsigned char status = 2;
     const char *debug;
-    int image = -1, send_err = 0;
+    int image = -1, doc = -1, send_err = 0;
 
     if (!sockpath) sockpath = "/run/stained-glass-broker/broker.sock";
     int wine_mode = 0;
@@ -149,7 +149,7 @@ int main(int argc, char **argv)
     if (wine_mode && argc > first) {
         const char *prefix = getenv("WINEPREFIX");
         char path[4096];
-        int denied;
+        int denied, d;
         struct stat st;
 
         if (!prefix || !*prefix) prefix = "/var/lib/stained-glass/prefix";
@@ -159,6 +159,18 @@ int main(int argc, char **argv)
         if (image >= 0) {
             char kv[32];
             snprintf(kv, sizeof(kv), "SG_REQUEST_IMAGE=%d", send_err ? 1 : 0);
+            off = put(blob, off, sizeof(blob), kv);
+        }
+        /* i1099 (b): and the document the program opens -- msiexec's package,
+         * regedit's .reg, cmd's or powershell's script (sg_doc_arg) -- the
+         * file the person chose, opened as the person */
+        if ((d = sg_doc_arg(argv + first, argc - first)) &&
+            sg_image_unix_path(prefix, argv[first + d], path, sizeof(path), &denied) && !denied &&
+            (doc = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK)) >= 0 &&
+            (fstat(doc, &st) < 0 || !S_ISREG(st.st_mode))) { close(doc); doc = -1; }
+        if (doc >= 0) {
+            char kv[32];
+            snprintf(kv, sizeof(kv), "SG_REQUEST_DOC=%d", (send_err ? 1 : 0) + (image >= 0 ? 1 : 0));
             off = put(blob, off, sizeof(blob), kv);
         }
     }
@@ -176,15 +188,16 @@ int main(int argc, char **argv)
         return 2;
     }
     uint32_t len = (uint32_t)off;
-    if (send_err || image >= 0) {
-        /* the length, with standard error (a debug request's) and the program
-         * (i1099) attached, in that order */
+    if (send_err || image >= 0 || doc >= 0) {
+        /* the length, with standard error (a debug request's), the program
+         * (i1099) and the document (i1099 b) attached, in that order */
         struct iovec iov = { &len, sizeof(len) };
-        union { struct cmsghdr h; char buf[CMSG_SPACE(2 * sizeof(int))]; } c;
+        union { struct cmsghdr h; char buf[CMSG_SPACE(3 * sizeof(int))]; } c;
         struct msghdr msg;
-        int fds[2], nfds = 0;
+        int fds[3], nfds = 0;
         if (send_err) fds[nfds++] = 2;
         if (image >= 0) fds[nfds++] = image;
+        if (doc >= 0) fds[nfds++] = doc;
         memset(&msg, 0, sizeof(msg)); memset(&c, 0, sizeof(c));
         msg.msg_iov = &iov; msg.msg_iovlen = 1;
         msg.msg_control = c.buf; msg.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
@@ -194,6 +207,7 @@ int main(int argc, char **argv)
         memcpy(CMSG_DATA(CMSG_FIRSTHDR(&msg)), fds, nfds * sizeof(int));
         if (sendmsg(fd, &msg, 0) != (ssize_t)sizeof(len)) { close(fd); return 2; }
         if (image >= 0) { close(image); image = -1; }
+        if (doc >= 0) { close(doc); doc = -1; }
         if (write_full(fd, blob, off)) { close(fd); return 2; }
     } else if (write_full(fd, &len, sizeof(len)) || write_full(fd, blob, off)) { close(fd); return 2; }
 

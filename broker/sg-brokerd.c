@@ -836,12 +836,29 @@ static int find_surface(uid_t uid, struct surface *sf)
     return find_surface_in(uid, sf, 0);
 }
 
+/* The person's copies of what this account cannot read (i1099): the
+ * program's and the document's, made before the prompt -- so that the prompt
+ * checks the signature of the very file that then runs -- each a folder of
+ * its own, the copy in it, its Windows path, and the request's name for the
+ * file it stands for. */
+struct staged {
+    char dir[2][PATH_MAX], file[2][PATH_MAX], win[2][PATH_MAX + 4];
+    const char *of[2];
+    int arg[2];
+};
+
+static void unstage(struct staged *st)
+{
+    int i;
+    for (i = 0; i < 2; i++) if (st->file[i][0]) { unlink(st->file[i]); rmdir(st->dir[i]); st->file[i][0] = 0; }
+}
+
 /* What the prompt shows as the program: sg-describe.h */
 
 struct consent_ui { pid_t pid; int to, from; };
 
 static int consent_ui_start(struct consent_ui *ui, const struct surface *sf, const char *mode,
-                            const char *requester, const char *program)
+                            const char *requester, const char *program, const struct staged *st)
 {
     int up[2], down[2];
     if (pipe2(up, O_CLOEXEC) < 0) return -1;
@@ -852,6 +869,22 @@ static int consent_ui_start(struct consent_ui *ui, const struct surface *sf, con
         setsid();   /* its own process group, so teardown takes Xwayland too */
         signal(SIGCHLD, SIG_DFL);
         setenv("SG_LOCK_PRIV", sf->priv, 1);
+        /* i1099 (c): the copies this account made of what it cannot read, for
+         * the prompt to check the signature of: SG_CONSENT_COPYn (the copy) for
+         * SG_CONSENT_COPYn_OF (the name in the command). Only the broker's. */
+        {
+            int i;
+            for (i = 0; i < 2; i++) {
+                char k[32], ko[32];
+                snprintf(k, sizeof(k), "SG_CONSENT_COPY%d", i + 1);
+                snprintf(ko, sizeof(ko), "SG_CONSENT_COPY%d_OF", i + 1);
+#ifndef SG_MUTANT_CONSENT_NO_COPY
+                if (st && st->file[i][0] && st->of[i]) { setenv(k, st->win[i], 1); setenv(ko, st->of[i], 1); }
+                else
+#endif
+                { unsetenv(k); unsetenv(ko); }
+            }
+        }
         /* Arguments go as positional parameters, never into the command text:
          * the program name is the requester's. */
         {
@@ -902,7 +935,7 @@ static int consent_read_line(int fd, char *buf, size_t max, time_t deadline)
 }
 
 static int obtain_consent(int requester_admin, const char *requester, uid_t uid, char **argv,
-                          char *who, size_t wholen, struct surface *used)
+                          char *who, size_t wholen, struct surface *used, const struct staged *st)
 {
     const char *test = getenv("SG_BROKER_TEST");
     const char *env;
@@ -941,7 +974,7 @@ static int obtain_consent(int requester_admin, const char *requester, uid_t uid,
         return 0;
     }
     describe_program(argv, program, sizeof(program));
-    if (consent_ui_start(&ui, &sf, requester_admin ? "admin" : "cred", requester, program) < 0) {
+    if (consent_ui_start(&ui, &sf, requester_admin ? "admin" : "cred", requester, program, st) < 0) {
         logmsg("consent: cannot start the prompt; refusing");
         goto out;
     }
@@ -1028,7 +1061,7 @@ static int obtain_shadow_consent(const char *requester, uid_t target, const char
         logmsg("shadow: the compositor refused SECURE (%s); refusing", reply);
         return 0;
     }
-    if (consent_ui_start(&ui, &sf, "shadow", requester, mode) < 0) {
+    if (consent_ui_start(&ui, &sf, "shadow", requester, mode, NULL) < 0) {
         logmsg("shadow: cannot start the prompt; refusing");
         goto out;
     }
@@ -1068,7 +1101,7 @@ static int obtain_capture_consent(uid_t uid, const char *app, const char *mode)
         logmsg("capture: the compositor refused SECURE (%s); refusing", reply);
         return 0;
     }
-    if (consent_ui_start(&ui, &sf, "capture", app, mode) < 0) {
+    if (consent_ui_start(&ui, &sf, "capture", app, mode, NULL) < 0) {
         logmsg("capture: cannot start the prompt; refusing");
         goto out;
     }
@@ -1139,9 +1172,9 @@ static int debug_channels_ok(const char *v)
 
 /* The request's length, and the descriptors sent with it: the first two
  * (standard error of a debug request, the program of an elevation request:
- * sg-elevate names which is which), or -1. Anything else sent along is
- * closed. */
-static int read_request_len(int conn, uint32_t *len, int *errfd, int *second)
+ * sg-elevate names which is which), or -1 -- and a third, the document the
+ * program opens (SG_REQUEST_DOC). Anything else sent along is closed. */
+static int read_request_len(int conn, uint32_t *len, int *errfd, int *second, int *third)
 {
     union { struct cmsghdr h; char buf[CMSG_SPACE(4 * sizeof(int))]; } c;
     struct iovec iov = { len, sizeof(*len) };
@@ -1149,7 +1182,7 @@ static int read_request_len(int conn, uint32_t *len, int *errfd, int *second)
     struct cmsghdr *h;
     ssize_t n;
 
-    *errfd = *second = -1;
+    *errfd = *second = *third = -1;
     memset(&msg, 0, sizeof(msg));
     msg.msg_iov = &iov; msg.msg_iovlen = 1;
     msg.msg_control = c.buf; msg.msg_controllen = sizeof(c.buf);
@@ -1163,12 +1196,36 @@ static int read_request_len(int conn, uint32_t *len, int *errfd, int *second)
             for (i = 0; i < k; i++) {
                 if (*errfd < 0) *errfd = fds[i];
                 else if (*second < 0) *second = fds[i];
+                else if (*third < 0) *third = fds[i];
                 else close(fds[i]);
             }
         }
     }
     if ((size_t)n < sizeof(*len) && read_full(conn, (char *)len + n, sizeof(*len) - (size_t)n)) return -1;
     return 0;
+}
+
+/* Which descriptor sent with a request is which: standard error (a debug
+ * request's), the program (SG_REQUEST_IMAGE, i1099) and the document it opens
+ * (SG_REQUEST_DOC, i1099 b), each when sent, in that order; the last two are
+ * named by their place. Anything else is closed. */
+static void request_fds(char **envp, int envc, int *errfd, int *second, int *third, int *image, int *doc)
+{
+    int i, which = -1, which_doc = -1, fds[3] = { *errfd, *second, *third };
+    for (i = 0; i < envc; i++) {
+        if (!strncmp(envp[i], "SG_REQUEST_IMAGE=", 17) && (envp[i][17] == '0' || envp[i][17] == '1') && !envp[i][18])
+            which = envp[i][17] - '0';
+        if (!strncmp(envp[i], "SG_REQUEST_DOC=", 15) && envp[i][15] >= '0' && envp[i][15] <= '2' && !envp[i][16])
+            which_doc = envp[i][15] - '0';
+    }
+    if (which_doc == which) which_doc = -1;
+    *image = *doc = -1;
+    if (which >= 0) { *image = fds[which]; fds[which] = -1; }
+    if (which_doc >= 0) { *doc = fds[which_doc]; fds[which_doc] = -1; }
+    /* standard error is only ever the first */
+    *errfd = (which != 0 && which_doc != 0) ? fds[0] : -1;
+    for (i = 0; i < 3; i++) if (fds[i] >= 0 && fds[i] != *errfd) close(fds[i]);
+    *second = *third = -1;
 }
 
 /* The elevated program's exit status: from sg-elevated-run, which tells it on
@@ -1190,13 +1247,173 @@ static uint32_t program_code(int sfd, pid_t prog)
 
 /* ---- i1099: a program the SYSTEM account cannot read (sg-imagepath.h) ---- */
 
-/* The prefix an elevated program runs in: the request's WINEPREFIX, as
- * launch() and sg-elevated-run take it. */
+/* The prefix an elevated program runs in: the machine's, always (i1153).
+ * On Windows an elevated program runs against the one machine; here the
+ * requester's WINEPREFIX was honoured, so a requester could name a prefix of
+ * its own (marked shared, open to the SYSTEM account: wine-sg 0001 admits
+ * anyone who can open it), whose C:\Windows\System32\cmd.exe -- and whose
+ * registry, DLL overrides and wineserver -- were its own, while the prompt
+ * showed a system path. */
 static const char *request_prefix(char **envp)
+{
+#ifdef SG_MUTANT_BROKER_REQUESTER_PREFIX
+    for (; *envp; envp++)
+        if (!strncmp(*envp, "WINEPREFIX=", 11) && (*envp)[11]) return *envp + 11;
+#endif
+    (void)envp;
+    return g_launch_prefix;
+}
+
+/* ---- i1153: the program the prompt shows is the file that runs --------- */
+
+/* The prefix the requester named, or NULL (sg-elevate's default then: the
+ * machine's) */
+static const char *requested_prefix(char **envp)
 {
     for (; *envp; envp++)
         if (!strncmp(*envp, "WINEPREFIX=", 11) && (*envp)[11]) return *envp + 11;
-    return "/var/lib/stained-glass/prefix";
+    return NULL;
+}
+
+static int same_dir(const char *a, const char *b)
+{
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+
+/* "X:\..." (or \\?\X:\...): what sg_image_unix_path looks up */
+static int drive_path(const char *w)
+{
+    if (!strncmp(w, "\\\\?\\", 4)) w += 4;
+    return ((w[0] | 0x20) >= 'a' && (w[0] | 0x20) <= 'z') && w[1] == ':' && (w[2] == '\\' || w[2] == '/');
+}
+
+/* An absolute Unix path as a Windows path: on C: when it is in the machine
+ * prefix's drive_c (as Wine names it), else on Z: (the machine prefix's Z: is
+ * the root). 0 if it cannot be written as one. */
+static int z_path(const char *unix_path, char *out, size_t n)
+{
+    char target[8], zlink[PATH_MAX + 32], drive_c[PATH_MAX];
+    ssize_t k;
+    size_t i, cl;
+
+    snprintf(zlink, sizeof(zlink), "%s/dosdevices/z:", g_launch_prefix);
+    if ((k = readlink(zlink, target, sizeof(target) - 1)) != 1 || target[0] != '/') return 0;
+    if (unix_path[0] != '/' || strchr(unix_path, '\\')) return 0;
+    snprintf(zlink, sizeof(zlink), "%s/drive_c", g_launch_prefix);
+    if (realpath(zlink, drive_c) && (cl = strlen(drive_c)) > 1 && !strncmp(unix_path, drive_c, cl) &&
+        unix_path[cl] == '/') {
+        if ((size_t)snprintf(out, n, "C:%s", unix_path + cl) >= n) return 0;
+    } else if ((size_t)snprintf(out, n, "Z:%s", unix_path) >= n) return 0;
+    for (i = 0; out[i]; i++) if (out[i] == '/') out[i] = '\\';
+    return 1;
+}
+
+/* A bare or relative program name, as Windows' CreateProcess finds it: the
+ * current folder (for a name with a folder in it, only there), then System32
+ * and the Windows folder, as written and with .exe -- in the machine's prefix.
+ * Found: the full name, for the prompt to show and Wine to run (with a bare
+ * name the prompt showed "regedit" while Wine took regedit.exe from the
+ * requester's folder first). */
+static int full_program_name(const char *name, const char *cwd, char *out, size_t n)
+{
+    char dirs[3][PATH_MAX + 8], win[PATH_MAX * 2], path[4096];
+    const char *last = name, *s;
+    int nd = 0, d, e, denied;
+    struct stat st;
+
+    for (s = name; *s; s++) if (*s == '\\' || *s == '/') last = s + 1;
+    if (!*last) return 0;
+    if (cwd && z_path(cwd, dirs[nd], sizeof(dirs[nd]))) nd++;
+    if (last == name) {
+        strcpy(dirs[nd++], "C:\\windows\\system32");
+        strcpy(dirs[nd++], "C:\\windows");
+    }
+    for (d = 0; d < nd; d++)
+        for (e = 0; e < (strchr(last, '.') ? 1 : 2); e++) {
+            size_t dl = strlen(dirs[d]);
+            if ((size_t)snprintf(win, sizeof(win), "%s%s%s%s", dirs[d], dl && dirs[d][dl - 1] == '\\' ? "" : "\\",
+                                 name, e ? ".exe" : "") >= sizeof(win)) continue;
+            if (!sg_image_unix_path(g_launch_prefix, win, path, sizeof(path), &denied) || denied) continue;
+            if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) continue;
+            if ((size_t)snprintf(out, n, "%s", win) >= n) return 0;
+            return 1;
+        }
+    return 0;
+}
+
+/* Before the prompt: the program as the file the machine's prefix runs.
+ * A drive path in another prefix than the machine's is the file the
+ * requester's own open file is (sg-elevate opened it there, as the person):
+ * shown and run by its true name, on Z:. Nothing sent for it: refused, as
+ * access denied. A bare or relative name gets its full name. 0: refused. */
+/* The true name, as a Z: path, of the requester's open file FD (sg-elevate
+ * opened it as the person): a regular file still there by that name, unless
+ * the way to it is closed to this account. 0: none. */
+static int true_name(int fd, char *out, size_t n)
+{
+    char kernel[PATH_MAX], link[64];
+    struct stat st, by_name;
+    ssize_t k;
+
+    if (fd < 0 || fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) return 0;
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    if ((k = readlink(link, kernel, sizeof(kernel) - 1)) <= 0) return 0;
+    kernel[k] = 0;
+    if (stat(kernel, &by_name) == 0 ? (by_name.st_dev != st.st_dev || by_name.st_ino != st.st_ino) : (errno != EACCES))
+        return 0;
+    return z_path(kernel, out, n);
+}
+
+static int pin_program(char **argv, int argc, char **envp, const char *cwd, int image, int doc)
+{
+    static char named[PATH_MAX * 2 + 8], doc_named[PATH_MAX * 2 + 8];
+    char kernel[PATH_MAX], link[64];
+    const char *req = requested_prefix(envp);
+    struct stat st, by_name;
+    ssize_t n;
+
+    if (argc < 2 || strcmp(argv[0], "wine")) return 1;
+#ifndef SG_MUTANT_BROKER_FOREIGN_AS_WRITTEN
+    if (req && !same_dir(req, g_launch_prefix)) {
+        /* the document it opens, named there: by its true name too */
+        int d = sg_doc_arg(argv + 1, argc - 1);
+        if (d && true_name(doc, doc_named, sizeof(doc_named))) {
+            logmsg("%s is in another prefix (%s): shown and opened as %s", argv[d + 1], req, doc_named);
+            argv[d + 1] = doc_named;
+        }
+    }
+    if (drive_path(argv[1])) {
+        if (!req || same_dir(req, g_launch_prefix)) return 1;
+        if (image < 0 || fstat(image, &st) < 0 || !S_ISREG(st.st_mode)) {
+            logmsg("%s is in another prefix (%s) and nothing was sent for it: refused", argv[1], req);
+            return 0;
+        }
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", image);
+        if ((n = readlink(link, kernel, sizeof(kernel) - 1)) <= 0) return 0;
+        kernel[n] = 0;
+        /* the file must still be there by that name (not a deleted or
+         * anonymous one), unless the way to it is closed to this account */
+        if (stat(kernel, &by_name) == 0 ? (by_name.st_dev != st.st_dev || by_name.st_ino != st.st_ino)
+                                         : (errno != EACCES)) {
+            logmsg("%s in the prefix %s is not a file by its own name (%s): refused", argv[1], req, kernel);
+            return 0;
+        }
+        if (!z_path(kernel, named, sizeof(named))) return 0;
+        logmsg("%s is in another prefix (%s): shown and run as %s, in the machine's", argv[1], req, named);
+        argv[1] = named;
+        return 1;
+    }
+#else
+    (void)req; (void)st; (void)by_name; (void)n; (void)kernel; (void)link; (void)image; (void)doc; (void)doc_named;
+#endif
+#ifndef SG_MUTANT_BROKER_BARE_NAME_AS_WRITTEN
+    if (drive_path(argv[1]) || argv[1][0] == '\\' || argv[1][0] == '/') return 1;
+    if (full_program_name(argv[1], cwd, named, sizeof(named))) argv[1] = named;
+#else
+    (void)cwd;
+#endif
+    return 1;
 }
 
 /* Where copies are run from: a folder of the SYSTEM account's own, under
@@ -1286,31 +1503,104 @@ static int stage_image(char **argv, char **envp, int image, char *dir, size_t dn
     return 0;
 }
 
+/* The requester's few environment variables an elevated program keeps:
+ * the requester's look (modes, accent), which sg-elevated-run checks value by
+ * value before using, a plain locale name, and -- with a debug request's
+ * standard error, ERRFD -- Wine's debug channels. The prefix is the
+ * machine's, never the requester's (i1153): request_prefix(). */
+static void request_env(char **envp, int errfd)
+{
+    for (; *envp; envp++) {
+        static const char *ok[] = {
+#ifdef SG_MUTANT_BROKER_REQUESTER_PREFIX
+            "WINEPREFIX=",
+#endif
+            "SG_USER_APPS_LIGHT=", "SG_USER_SYSTEM_LIGHT=", "SG_USER_ACCENT=", NULL };
+        int i;
+        for (i = 0; ok[i]; i++)
+            if (!strncmp(*envp, ok[i], strlen(ok[i]))) { putenv(*envp); break; }
+        if (!strncmp(*envp, "LANG=", 5) && locale_ok(*envp + 5)) setenv("LANG", *envp + 5, 1);
+        /* "Run with debugging": Wine's debug channels, when the request also
+         * brought the requester's standard error to log into. The requester
+         * could already write there; the program is one it chose itself. */
+        if (errfd >= 0 && !strncmp(*envp, "WINEDEBUG=", 10) && debug_channels_ok(*envp + 10)) {
+            putenv(*envp);
+            dup2(errfd, 2);
+        }
+    }
+#ifndef SG_MUTANT_BROKER_REQUESTER_PREFIX
+    setenv("WINEPREFIX", g_launch_prefix, 1);
+#endif
+}
+
+/* i1099 (b): the document a program opens (sg_doc_arg) -- msiexec's
+ * package, regedit's .reg, the script of cmd or powershell -- closed to this
+ * account: the person's open file DOC, when the kernel's own name for it is
+ * the one the request names (and the prompt shows), is copied as the program
+ * is (stage_image) and the copy opened. The argument's index, or 0: readable
+ * by its name (as before), not one of those, or nothing usable -- the program
+ * then fails its own way, as it did. */
+static int check_doc(char **argv, int argc, int doc)
+{
+    char path[4096], canon[PATH_MAX], kernel[PATH_MAX], link[64];
+    int d, denied, fd;
+    ssize_t n;
+    struct stat st;
+
+    if (argc < 3 || strcmp(argv[0], "wine") || !(d = sg_doc_arg(argv + 1, argc - 1))) return 0;
+    d++;
+    if (!sg_image_unix_path(g_launch_prefix, argv[d], path, sizeof(path), &denied)) return 0;
+#ifndef SG_MUTANT_BROKER_NO_DOC_CHECK
+    if (!denied) {
+        if ((fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK)) >= 0) { close(fd); return 0; }
+        if (errno != EACCES && errno != EPERM) return 0;
+    }
+    if (doc < 0 || fstat(doc, &st) < 0 || !S_ISREG(st.st_mode)) return 0;
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", doc);
+    if ((n = readlink(link, kernel, sizeof(kernel) - 1)) <= 0) return 0;
+    kernel[n] = 0;
+    if (!sg_image_canonical(path, canon, sizeof(canon))) return 0;
+#ifndef SG_MUTANT_BROKER_DOC_ANY_FILE
+    if (strcasecmp(kernel, canon)) {
+        logmsg("the document sent is %s, not the one asked for (%s): not used", kernel, canon);
+        return 0;
+    }
+#endif
+    return d;
+#else
+    (void)denied; (void)fd; (void)n; (void)st; (void)canon; (void)kernel; (void)link; (void)doc;
+    return 0;
+#endif
+}
+
+/* Copy the document DOC as stage_image copies a program, and point
+ * argv[D] at the copy. */
+static int stage_doc(char **argv, int d, int doc, char *dir, size_t dn, char *file, size_t fn)
+{
+    static char winpath[PATH_MAX + 4];
+    char *a[3] = { "wine", NULL, NULL }, *noenv[1] = { NULL };
+    if (stage_image(a, noenv, doc, dir, dn, file, fn)) return -1;
+    snprintf(winpath, sizeof(winpath), "%s", a[1]);
+    argv[d] = winpath;
+    return 0;
+}
+
 static int launch(char **argv, char **envp, const char *cwd, const char *system_user,
-                  const struct surface *sf, uid_t requester_uid, int conn, int errfd, int stage)
+                  const struct surface *sf, uid_t requester_uid, int conn, int errfd,
+                  const struct staged *st)
 {
     struct passwd *pw = getpwnam(system_user);
     pid_t pid = fork(), prog;
     int sfd[2];
-    char staged_dir[PATH_MAX] = "", staged_file[PATH_MAX] = "";
     if (pid < 0) return 0;
     if (pid) return 1;             /* parent: the broker keeps serving */
 
     setsid();
     signal(SIGCHLD, SIG_DFL);      /* the broker ignores it; this child waits */
     signal(SIGPIPE, SIG_IGN);
-    /* i1099: the person's own copy of a program this account cannot read */
-    if (stage >= 0) {
-        int ok = !stage_image(argv, envp, stage, staged_dir, sizeof(staged_dir), staged_file, sizeof(staged_file));
-        close(stage);
-        if (!ok) {
-            unsigned char failed = 2;
-            logmsg("could not copy the program to run it");
-            write_full(conn, &failed, 1);
-            _exit(1);
-        }
-        logmsg("the program is closed to this account: running the person's copy %s", argv[1]);
-    }
+    /* i1099: the person's own copies (made before the prompt): run and opened */
+    if (st->file[0][0]) logmsg("the program is closed to this account: running the person's copy %s", argv[1]);
+    if (st->file[1][0]) logmsg("the document is closed to this account: opening the person's copy %s", argv[st->arg[1]]);
     {
         unsigned char launched = 0;
         write_full(conn, &launched, 1);
@@ -1324,12 +1614,12 @@ static int launch(char **argv, char **envp, const char *cwd, const char *system_
         code = program_code(sfd[0], prog);
         write_full(conn, &code, sizeof(code));
         close(conn);
-        if (staged_file[0]) {
+        if (st->file[0][0] || st->file[1][0]) {
             /* the copy stays while what the program started may still read
              * it: until sg-elevated-run (it waits for them all) is gone */
+            struct staged mine = *st;
             while (waitpid(prog, NULL, 0) < 0 && errno == EINTR) ;
-            unlink(staged_file);
-            rmdir(staged_dir);
+            unstage(&mine);
         }
         _exit(0);
     }
@@ -1361,22 +1651,7 @@ static int launch(char **argv, char **envp, const char *cwd, const char *system_
     /* Not the requester's DISPLAY, WAYLAND_DISPLAY, XAUTHORITY or runtime
      * directory: those are the session's, which an elevated program must not
      * use (and cannot: they are the requester's). */
-    for (; *envp; envp++) {
-        /* and the requester's look (modes, accent), which sg-elevated-run
-         * checks value by value before using */
-        static const char *ok[] = { "WINEPREFIX=", "SG_USER_APPS_LIGHT=", "SG_USER_SYSTEM_LIGHT=", "SG_USER_ACCENT=", NULL };
-        int i;
-        for (i = 0; ok[i]; i++)
-            if (!strncmp(*envp, ok[i], strlen(ok[i]))) { putenv(*envp); break; }
-        /* "Run with debugging": Wine's debug channels, when the request also
-         * brought the requester's standard error to log into. The requester
-         * could already write there; the program is one it chose itself. */
-        if (!strncmp(*envp, "LANG=", 5) && locale_ok(*envp + 5)) setenv("LANG", *envp + 5, 1);
-        if (errfd >= 0 && !strncmp(*envp, "WINEDEBUG=", 10) && debug_channels_ok(*envp + 10)) {
-            putenv(*envp);
-            dup2(errfd, 2);
-        }
-    }
+    request_env(envp, errfd);
     if (errfd >= 0) close(errfd);
     if (cwd && cwd[0] && chdir(cwd) != 0) { if (chdir("/") != 0) {} }
     if (sf && sf->control[0]) {
@@ -1477,15 +1752,16 @@ int main(void)
         unsigned char status = 2;
         char who[MAXFIELD] = "";
         char *cwd, *p, *end, *argv[256], *envp[64];
-        int argc = 0, envc = 0, admin, errfd = -1, image = -1, second = -1;
+        int argc = 0, envc = 0, admin, errfd = -1, image = -1, second = -1, third = -1, doc = -1, docarg = 0;
 
         if (conn < 0) { if (errno == EINTR) continue; break; }
         if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &clen) < 0 || !(rpw = getpwuid(cred.uid))) {
             close(conn); continue;
         }
-        if (read_request_len(conn, &len, &errfd, &second) || len == 0 || len > sizeof(blob) || read_full(conn, blob, len)) {
+        if (read_request_len(conn, &len, &errfd, &second, &third) || len == 0 || len > sizeof(blob) || read_full(conn, blob, len)) {
             if (errfd >= 0) close(errfd);
             if (second >= 0) close(second);
+            if (third >= 0) close(third);
             close(conn); continue;
         }
         blob[len - 1] = 0;   /* ensure the last string is terminated */
@@ -1506,16 +1782,10 @@ int main(void)
 #endif
         envp[envc] = NULL; argv[argc] = NULL;
         /* which descriptor is the program (sg-elevate's SG_REQUEST_IMAGE, i1099) */
+        request_fds(envp, envc, &errfd, &second, &third, &image, &doc);
         {
-            int i, which = -1;
-            for (i = 0; i < envc; i++)
-                if (!strncmp(envp[i], "SG_REQUEST_IMAGE=", 17) && (envp[i][17] == '0' || envp[i][17] == '1') && !envp[i][18])
-                    which = envp[i][17] - '0';
-            if (which == 0) { image = errfd; errfd = second; }
-            else if (which == 1) image = second;
-            else if (second >= 0) close(second);
-            second = -1;
             if (image >= 0 && cwd[0] == '@') { close(image); image = -1; }
+            if (doc >= 0 && cwd[0] == '@') { close(doc); doc = -1; }
         }
         /* LogonUser (wine-sg 1709): a password check and a one-time ticket;
          * never logged with its environment. It has no program to run (an
@@ -1649,7 +1919,7 @@ int main(void)
             logmsg("polkit request from %s (%s): %s (%s)", rpw->pw_name, admin ? "administrator" : "standard user",
                    action, argv[0]);
             memset(&used, 0, sizeof(used));
-            if (obtain_consent(admin, rpw->pw_name, cred.uid, argv, who, sizeof(who), &used)) {
+            if (obtain_consent(admin, rpw->pw_name, cred.uid, argv, who, sizeof(who), &used, NULL)) {
                 const char *by = who[0] ? who : rpw->pw_name;
                 struct passwd *bpw = getpwnam(by);
                 char list[MAXFIELD], *tok, *save = NULL;
@@ -1682,12 +1952,17 @@ int main(void)
 
         logmsg("request from %s (%s): %s", rpw->pw_name, admin ? "administrator" : "standard user", argv[0]);
 
-        /* i1099: a program the SYSTEM account cannot read */
+        /* i1099: a program the SYSTEM account cannot read; i1153: the
+         * program by its true name, in the machine's prefix */
         {
-            enum image_state is = check_image(argv, argc, envp, image);
+            enum image_state is = pin_program(argv, argc, envp, cwd, image, doc) ? check_image(argv, argc, envp, image)
+                                                                               : IMAGE_DENIED;
+            if (is != IMAGE_DENIED) docarg = check_doc(argv, argc, doc);
+            if (!docarg && doc >= 0) { close(doc); doc = -1; }
             if (is != IMAGE_STAGE && image >= 0) { close(image); image = -1; }
             if (is == IMAGE_DENIED) {
                 status = 3;
+                if (doc >= 0) { close(doc); doc = -1; }
                 logmsg("refused for %s: the SYSTEM account cannot read %s", rpw->pw_name, argv[1]);
                 write_full(conn, &status, 1);
                 close(conn);
@@ -1697,9 +1972,46 @@ int main(void)
             }
         }
 
+        /* the person's copies, before the prompt (struct staged); the prompt
+         * shows the request's names, the program then gets the copies */
+        struct staged staged;
+        memset(&staged, 0, sizeof(staged));
+        if (image >= 0) {
+            const char *orig = argv[1];
+            if (stage_image(argv, envp, image, staged.dir[0], sizeof(staged.dir[0]), staged.file[0], sizeof(staged.file[0]))) {
+                staged.file[0][0] = 0;
+                status = 2;
+                logmsg("could not copy the program to run it");
+                write_full(conn, &status, 1);
+                close(conn);
+                close(image);
+                if (doc >= 0) close(doc);
+                if (errfd >= 0) close(errfd);
+                if (getenv("SG_BROKER_ONCE")) break;
+                continue;
+            }
+            snprintf(staged.win[0], sizeof(staged.win[0]), "%s", argv[1]);
+            staged.of[0] = argv[1] = (char *)orig;
+            staged.arg[0] = 1;
+            close(image); image = -1;
+        }
+        if (doc >= 0 && docarg > 0) {
+            const char *orig = argv[docarg];
+            if (!stage_doc(argv, docarg, doc, staged.dir[1], sizeof(staged.dir[1]), staged.file[1], sizeof(staged.file[1]))) {
+                snprintf(staged.win[1], sizeof(staged.win[1]), "%s", argv[docarg]);
+                staged.of[1] = orig;
+                staged.arg[1] = docarg;
+            } else {
+                staged.file[1][0] = 0;
+                logmsg("could not copy the document: the program gets its name");
+            }
+            argv[docarg] = (char *)orig;
+        }
+        if (doc >= 0) { close(doc); doc = -1; }
+
         struct surface used;
         memset(&used, 0, sizeof(used));
-        if (obtain_consent(admin, rpw->pw_name, cred.uid, argv, who, sizeof(who), &used)) {
+        if (obtain_consent(admin, rpw->pw_name, cred.uid, argv, who, sizeof(who), &used, &staged)) {
             const char *by = who[0] ? who : rpw->pw_name;
             if (strcmp(by, rpw->pw_name)) {
                 /* 4648: a standard user's program ran on an administrator's credentials */
@@ -1712,9 +2024,12 @@ int main(void)
                 audit(4672, 1, 12548, st, 4);
             }
             if (errfd >= 0) logmsg("with debug logging, into the requester's log");
-            if (launch(argv, envp, cwd, g_system_user, &used, cred.uid, conn, errfd, image)) {
+            if (staged.file[0][0]) argv[1] = staged.win[0];
+            if (staged.file[1][0]) argv[staged.arg[1]] = staged.win[1];
+            if (launch(argv, envp, cwd, g_system_user, &used, cred.uid, conn, errfd, &staged)) {
                 if (errfd >= 0) close(errfd);
                 if (image >= 0) close(image);
+                if (doc >= 0) close(doc);
                 logmsg("elevated for %s, authorised by %s: %s", rpw->pw_name, who[0] ? who : rpw->pw_name, argv[0]);
                 close(conn);   /* the launching child answers */
                 if (getenv("SG_BROKER_ONCE")) break;
@@ -1725,10 +2040,12 @@ int main(void)
             status = 1;
             logmsg("denied for %s: %s", rpw->pw_name, argv[0]);
         }
+        unstage(&staged);
         write_full(conn, &status, 1);
         close(conn);
         if (errfd >= 0) close(errfd);
         if (image >= 0) close(image);
+        if (doc >= 0) close(doc);
         if (getenv("SG_BROKER_ONCE")) break;   /* one request, for the gate */
     }
     return 0;
