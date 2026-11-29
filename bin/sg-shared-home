@@ -44,7 +44,9 @@ link_home() {   # USER MODE
     _entry=$(getent passwd "$_user") || return 0
     _uid=$(echo "$_entry" | cut -d: -f3)
     _home=$(echo "$_entry" | cut -d: -f6)
-    [ "$_uid" -ge 1000 ] 2>/dev/null || return 0
+    # people's accounts; and the lab image's account (sguser), a system
+    # account people sign in with in the lab (i0708)
+    [ "$_uid" -ge 1000 ] 2>/dev/null || [ "$_user" = "$SG_USER" ] || return 0
     [ "$_user" = "$SG_SYSTEM_USER" ] && return 0
     # only a home in the usual place, one level below it
     [ "$_home" = "$HOMES/$_user" ] || return 0
@@ -74,6 +76,10 @@ link_home() {   # USER MODE
         # a new account: the default files, into the profile
         [ -d /etc/skel ] && runuser -u "$_user" -- cp -a --no-clobber /etc/skel/. "$_profile/" 2>/dev/null
     fi
+    # cp -a of "DIR/." gives the profile DIR's own mode: /etc/skel's 0755 made a
+    # new account's profile readable by everyone (the lab account's, i0708). A
+    # profile is its owner's alone, as on Windows (SYSTEM's access below).
+    runuser -u "$_user" -- chmod go-rwx "$_profile" 2>/dev/null
     # cp -a gave the profile the old home's mode (0700), which empties the ACL
     # mask, and the files their old ACLs: the SYSTEM account, which elevated
     # programs run as, lost access to the whole profile -- an installer in

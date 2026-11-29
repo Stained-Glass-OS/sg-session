@@ -58,4 +58,14 @@ runuser -u "$SG_SYSTEM_USER" -- env -u DISPLAY -u WAYLAND_DISPLAY \
             || printf "sg-live-setup: could not create the shortcut in %s\n" "$dir" >&2
     done'
 sg_log "added the Install Stained Glass OS shortcuts"
+
+# The live account's profile and its home, now, while the home holds only
+# /etc/skel's files: made at boot, the account came after sg-shared-home.service,
+# and at the "Try" sign-in its home was already in use (the user manager makes
+# ~/.local first) -- left for "the next boot", which a live session never has.
+# Its Linux programs had no Desktop or Documents (i0708; its Windows programs
+# saw C:\users\live, another folder).
+PAM_TYPE=open_session "${SG_PROFILE_CREATE:-/usr/libexec/stained-glass/sg-profile-create}" "$LIVE_USER" >/dev/null 2>&1
+"${SG_SHARED_HOME:-/usr/libexec/stained-glass/sg-shared-home}" --login "$LIVE_USER" >/dev/null 2>&1
+[ -L "/home/$LIVE_USER" ] && sg_log "the live account's home is its profile"
 exit 0

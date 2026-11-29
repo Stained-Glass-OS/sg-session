@@ -22,7 +22,7 @@ shift 3; exec "$@"
 W
 chmod +x "$T/bin/getent" "$T/bin/runuser"
 P="$T/prefix/drive_c/users/$ME"
-run() { PATH="$T/bin:$PATH" SG_LIB="$HERE/lib" SG_PREFIX="$T/prefix" SG_HOMES="$T/homes" SG_SYSTEM_USER=nobody \
+run() { PATH="$T/bin:$PATH" SG_USER="${SG_USER:-sg-no-lab-user}" SG_LIB="$HERE/lib" SG_PREFIX="$T/prefix" SG_HOMES="$T/homes" SG_SYSTEM_USER=nobody \
         SG_PROFILE_CREATE=/nonexistent SG_PROFILE_IN_HOME=/nonexistent SG_NO_SHARED_HOME="$T/off" sh "$HERE/bin/sg-shared-home" "$@" 2>/dev/null; }
 RC=0
 ok() { echo "PASS  $*"; }
@@ -52,10 +52,24 @@ fi
 # 3. again: nothing changes
 run --boot
 [ ! -e "$T/homes/.$ME.pre-shared-home.2" ] && [ -L "$T/homes/$ME" ] && ok "running again changes nothing" || bad "not idempotent"
-# 4. a new account (no home yet) at sign-in: linked at once
+# 4. a new account (no home yet) at sign-in: linked at once, its profile its own
+# (/etc/skel's mode came with its files: 0755, open to everyone -- i0708)
 rm "$T/homes/$ME"
+chmod 0755 "$P"
 run --login "$ME"
 [ -L "$T/homes/$ME" ] && ok "a new account's home is linked at its first sign-in" || bad "new account not linked"
+[ $(( 0$(stat -c %a "$P") & 07 )) = 0 ] && ok "and its profile is nothing for others ($(stat -c %a "$P"))" || bad "profile mode $(stat -c %a "$P") after the default files"
+# 6. the lab image's account (sguser), a system account: its home is linked to
+# its profile too (i0708: it had the SYSTEM account's folder, where Firefox
+# could not make a profile); any other system account's is left alone
+rm "$T/homes/$ME"
+sed -i "s/:$UID_:$UID_:/:116:116:/" "$T/bin/getent"
+run --login "$ME"
+[ ! -e "$T/homes/$ME" ] && ok "a system account's home is left alone" || bad "a system account's home was linked"
+SG_USER=$ME run --login "$ME"
+[ -L "$T/homes/$ME" ] && [ "$(readlink "$T/homes/$ME")" = "$P" ] && ok "the lab account's home is its profile" \
+    || bad "the lab account's home: $(ls -ld "$T/homes/$ME" 2>&1)"
+sed -i "s/:116:116:/:$UID_:$UID_:/" "$T/bin/getent"
 # 5. turned off
 rm "$T/homes/$ME"; : > "$T/off"
 run --boot

@@ -1,3 +1,27 @@
+sg-session (0.1.0-314) unstable; urgency=medium
+
+  * linux2 (ledger i0708): the lab account (sguser) has a profile of its
+    own. Its home was the SYSTEM account's /var/lib/stained-glass, where
+    Firefox could not make a profile; the package also made it on every
+    machine, so it came back at each upgrade after Setup had removed it.
+    The package no longer makes it (sg-image does, 0da2ce8); an existing
+    lab account's home becomes /home/sguser, and sg-shared-home links it
+    to its Windows profile like a person's account. A profile made from
+    /etc/skel took skel's 0755 (cp -a of "skel/."): profiles are now
+    their owner's alone. test/shared-home-test.sh. The live account's
+    home becomes its profile when sg-live-setup makes it (at "Try" it was
+    in use already and left for a next boot a live session never has: its
+    Linux programs had no Desktop or Documents). sg-image's profile-check
+    (boot-test, install-test) covers both.
+  * linux2 (ledger i0914; linux1's leftover): sg-xembed-tray, older Linux
+    programs' X tray icons (XEmbed: GtkStatusIcon, Java's SystemTray) in
+    the taskbar: it owns _NET_SYSTEM_TRAY_S0 and hands each icon to
+    sg-sni-bridge as a StatusNotifierItem, clicks back to the icon
+    (XTest under the pointer). Started by sg-run-explorer beside the
+    bridge. Gate make test-xembed-tray (mutants NO_DOCK, NO_CLICK).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 16:30:00 -0800
+
 sg-session (0.1.0-313) unstable; urgency=medium
 
   * access1 (ledger i0952): sg-settingsctl contrast on black|white / off:

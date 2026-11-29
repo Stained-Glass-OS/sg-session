@@ -151,12 +151,19 @@ case "$1" in
             udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=0922 >/dev/null 2>&1 || true
         fi
 
-        if ! getent passwd "$SG_USER" >/dev/null; then
-            adduser --system --group --no-create-home --home "$SG_ROOT" \
-                    --gecos "Stained Glass session user" \
-                    --disabled-password "$SG_USER"
+        # The lab account (sguser) is the lab image's own: sg-image makes it,
+        # with a home of its own -- /home/sguser, its Windows profile, owner
+        # only, as every account's (sg-shared-home) -- where it gives it its
+        # password. The package made it on every machine, with the SYSTEM
+        # account's /var/lib/stained-glass as its home: Firefox could not make
+        # a profile there (i0708), and it came back at each upgrade after
+        # Setup had removed it. The lab's, from before: its own home now (not
+        # while it is signed in: usermod refuses, and the next upgrade does it).
+        if getent passwd "$SG_USER" >/dev/null && [ "$(getent passwd "$SG_USER" | cut -d: -f6)" = "$SG_ROOT" ] \
+           && ! pgrep -u "$SG_USER" >/dev/null 2>&1; then
+            usermod -d "/home/$SG_USER" "$SG_USER" >/dev/null 2>&1 || true
         fi
-        adduser "$SG_USER" "$SG_WINE_GROUP" >/dev/null 2>&1 || true
+        getent passwd "$SG_USER" >/dev/null && adduser "$SG_USER" "$SG_WINE_GROUP" >/dev/null 2>&1 || true
 
         # NOT video or input. Membership of `input` lets any program the user
         # runs read /dev/input/event* -- raw keystrokes straight from the
@@ -166,10 +173,12 @@ case "$1" in
         # devices for the active session only. Existing installs are corrected
         # too, since the first packages did add the user to both. `render`
         # stays: GPU render nodes carry no input.
-        for grp in video input; do
-            getent group "$grp" >/dev/null && deluser "$SG_USER" "$grp" >/dev/null 2>&1 || true
-        done
-        getent group render >/dev/null && adduser "$SG_USER" render >/dev/null 2>&1 || true
+        if getent passwd "$SG_USER" >/dev/null; then
+            for grp in video input; do
+                getent group "$grp" >/dev/null && deluser "$SG_USER" "$grp" >/dev/null 2>&1 || true
+            done
+            getent group render >/dev/null && adduser "$SG_USER" render >/dev/null 2>&1 || true
+        fi
 
         # The login screen's account. It runs the Windows-style greeter in the
         # shared prefix (with its own hive) and nothing else; no password, no

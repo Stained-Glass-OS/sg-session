@@ -232,7 +232,8 @@ if [ -d "$_profile" ]; then cd "$_profile"; else sg_log "no profile directory at
 #     wine-sg keeps, listed in its panel (its icon, Win+A).
 #   - Linux programs' tray icons (sg-sni-bridge, with sg-shell's sg-sni64.exe):
 #     the session's StatusNotifierWatcher; Flameshot's, KeePassXC's and
-#     Nextcloud's icons appear beside ours.
+#     Nextcloud's icons appear beside ours. Older programs' X tray icons
+#     (sg-xembed-tray: the freedesktop system tray) come to it as items.
 #   - Linux programs' notifications (sg-notify-bridge, with wine-sg's toast
 #     host, windows.ui.dll's SgLinuxNotifications): the session's
 #     org.freedesktop.Notifications; Thunderbird's new mail, Telegram's
@@ -311,7 +312,7 @@ sg_shell_helpers() {
                 # in the old tray, sg-deskcomp drew into the old desktop) --
                 # all started again, for the new shell
                 sg_log "the shell came back: its helpers started again for it"
-                for _h in sg-deskcomp sg-start64.exe sg-netflyout64.exe sg-battery64.exe sg-volume64.exe sg-notify64.exe sg-dictate64.exe sg-sni-bridge sg-sni64.exe sg-notify-bridge; do
+                for _h in sg-deskcomp sg-start64.exe sg-netflyout64.exe sg-battery64.exe sg-volume64.exe sg-notify64.exe sg-dictate64.exe sg-sni-bridge sg-sni64.exe sg-notify-bridge sg-xembed-tray; do
                     pkill -u "$(id -u)" -x "$(printf '%.15s' "$_h")" 2>/dev/null
                 done
                 sleep 1
@@ -343,6 +344,11 @@ sg_shell_helpers() {
             fi
             if [ -f "$_sgsni" ] && [ -x "$SG_LIB/sg-sni-bridge" ]; then
                 SG_SHELL_DIR="$_sgshelldir" sg_helper sg-sni-bridge _n_sni "$SG_LIB/sg-sni-bridge"
+                # older programs' X tray icons (XEmbed: GTK's GtkStatusIcon, Java's
+                # SystemTray), handed to the bridge as its items
+                if [ -x "${SG_LIBEXEC:-/usr/libexec/stained-glass}/sg-xembed-tray" ]; then
+                    sg_helper sg-xembed-tray _n_xet "${SG_LIBEXEC:-/usr/libexec/stained-glass}/sg-xembed-tray"
+                fi
             fi
             if [ -n "$_sgtoasthost" ] && [ -x "$SG_LIB/sg-notify-bridge" ]; then
                 sg_helper sg-notify-bridge _n_ntb "$SG_LIB/sg-notify-bridge"

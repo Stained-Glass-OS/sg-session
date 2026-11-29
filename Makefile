@@ -33,7 +33,7 @@ all:
 # probe built by the deb target is deleted again before install runs. The
 # image has no cross-compiler, so if the .deb does not carry the probe then
 # nothing in the guest can create a D3D device and the gate proves much less.
-install: d3d-probe greeter token-probe procagent polkitagent rdp power portal
+install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xembedtray
 	install -d $(BINDIR) $(LIBDIR) $(SHAREDIR) $(UNITDIR) $(TMPFILESDIR) $(UDEVDIR)
 	install -m 0755 $(BINS) $(BINDIR)
 	@# Python, so not in BINS (which lint checks as sh).
@@ -240,6 +240,8 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal
 	@# the kiosk app (Settings > Accounts > Kiosk): Python, so not in LIBS
 	install -m 0755 lib/sg-kiosk $(LIBDIR)
 	install -m 0755 lib/sg-sni-bridge $(LIBDIR)
+	@# Linux programs' old X tray icons (XEmbed) as StatusNotifierItems for sg-sni-bridge
+	install -m 0755 build/sg-xembed-tray $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	install -m 0755 lib/sg-notify-bridge $(LIBDIR)
 	install -m 0644 lib/sg-mklnk.js $(LIBDIR)
 	install -m 0644 config/sg-session.env config/greetd-config.toml $(SHAREDIR)
@@ -556,6 +558,18 @@ test-sni:
 # Linux programs' notifications: sg-notify-bridge (org.freedesktop.Notifications) with a stand-in
 # toast host on a private bus that starts nothing by itself, in a network namespace of its own
 # when SG_NETNS names a runner (/var/tmp/sgwork/netns-run.sh); its two mutants must fail it.
+# Linux programs' old X tray icons (XEmbed): sg-xembed-tray owns the freedesktop system tray and
+# hands each icon to sg-sni-bridge as a StatusNotifierItem, clicks back to the program's icon;
+# under Xvfb on a private bus (SG_NETNS: its own network namespace). Its two mutants must fail it.
+.PHONY: test-xembed-tray
+test-xembed-tray: xembedtray
+	@$(SG_NETNS) sh test/xembed-tray-test.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || [ $$rc -ne 0 ] && exit $$rc; \
+	for m in NO_DOCK NO_CLICK; do \
+	    $(CC) $(CFLAGS_BRIDGE) -DSG_MUTANT_XEMBED_$$m -o build/sg-xembed-tray-mut tray/sg-xembed-tray.c $(XEMBED_LIBS) || exit 1; \
+	    if SG_XEMBED_EXE=build/sg-xembed-tray-mut $(SG_NETNS) sh test/xembed-tray-test.sh >/dev/null 2>&1; then \
+	        echo "xembed-tray-test: mutant $$m survived"; rm -f build/sg-xembed-tray-mut; exit 1; fi; done; \
+	rm -f build/sg-xembed-tray-mut
+
 .PHONY: test-notify-bridge
 test-notify-bridge:
 	@$(SG_NETNS) sh test/notify-bridge-test.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || [ $$rc -ne 0 ] && exit $$rc; \
@@ -731,6 +745,13 @@ greeter:
 # --- the session's polkit agent: pkexec and the rest through the broker's ---
 # consent (sg-polkit-agent as the user; sg-polkit-respond for the broker's
 # root monitor). GIO only.
+# --- Linux programs' old X tray icons (XEmbed -> StatusNotifierItem) ---------
+XEMBED_LIBS = $$(pkg-config --cflags --libs gio-2.0) -lX11 -lXcomposite -lXtst
+.PHONY: xembedtray
+xembedtray:
+	@mkdir -p build
+	$(CC) $(CFLAGS_BRIDGE) -o build/sg-xembed-tray tray/sg-xembed-tray.c $(XEMBED_LIBS)
+
 .PHONY: polkitagent
 polkitagent:
 	@mkdir -p build
