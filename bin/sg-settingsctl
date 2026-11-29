@@ -95,6 +95,13 @@
 #                                     (gsettings; the portal tells GTK 4, Qt 6
 #                                     and browsers); kept, and applied again
 #                                     at session start
+#   sg-settingsctl contrast [on black|white | off]   Linux programs in high contrast
+#       CONTRAST off|black|white         with Windows programs (Settings' high
+#                                     contrast): GTK 3's HighContrast(Inverse)
+#                                     theme (settings.ini, and XSETTINGS at
+#                                     once), GNOME's high-contrast (libadwaita,
+#                                     the portal: Qt 6); kept, applied again at
+#                                     session start
 #   sg-settingsctl lockscreen
 #       LOCKSCREEN <picture published yes|no>\t<shown on sign-in yes|no>
 #   sg-settingsctl lockscreen picture FILE | default
@@ -1870,6 +1877,84 @@ def look(args):
     return ["LOOK %s\t%s" % (lk.get("mode", "light"), lk.get("accent", ""))]
 
 
+HC_THEMES = {"black": "HighContrastInverse", "white": "HighContrast"}
+
+
+def contrast_override_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "stained-glass", "gtk-theme-override")
+
+
+def ini_value(path, key):
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*%s\s*=\s*(.*?)\s*$" % re.escape(key), line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def apply_contrast(c):
+    mode = c.get("contrast", "off")
+    if mode not in HC_THEMES and mode != "off":
+        return
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    ini = os.path.join(base, "gtk-3.0", "settings.ini")
+    override = contrast_override_path()
+    if mode in HC_THEMES:
+        cur = ini_value(ini, "gtk-theme-name")
+        if cur not in HC_THEMES.values() and "contrast_prev_theme" not in c:
+            c["contrast_prev_theme"] = cur or ""
+            save_config(c)
+        set_ini(ini, "gtk-theme-name", HC_THEMES[mode])
+        os.makedirs(os.path.dirname(override), exist_ok=True)
+        with open(override, "w", encoding="utf-8") as f:
+            f.write(HC_THEMES[mode] + "\n")
+    else:
+        prev = c.pop("contrast_prev_theme", None)
+        if prev is not None:
+            save_config(c)
+            if prev:
+                set_ini(ini, "gtk-theme-name", prev)
+            elif ini_value(ini, "gtk-theme-name") in HC_THEMES.values():
+                set_ini(ini, "gtk-theme-name", "Adwaita")
+        try:
+            os.unlink(override)
+        except OSError:
+            pass
+    try:
+        run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "high-contrast",
+             "true" if mode in HC_THEMES else "false"], check=False)
+    except Fail:
+        pass   # no gsettings: GTK 3's file still says it
+    # running GTK programs at once: the XSETTINGS manager (Net/ThemeName, sg-common.sh)
+    common = os.path.join(os.environ.get("SG_LIB", "/usr/lib/stained-glass"), "sg-common.sh")
+    if os.path.exists(common) and os.environ.get("DISPLAY"):
+        try:
+            subprocess.Popen(["sh", "-c", '. "$1"; s=$(sg_linux_scale_now); sg_linux_scale "${s:-100}"', "sh", common],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        except OSError:
+            pass
+
+
+def contrast(args):
+    c = load_config()
+    if args:
+        if args == ["off"]:
+            c["contrast"] = "off"
+        elif len(args) == 2 and args[0] == "on" and args[1] in HC_THEMES:
+            c["contrast"] = args[1]
+        else:
+            raise Fail("invalid", "usage: contrast [on black|white | off]")
+        save_config(c)
+        apply_contrast(c)
+    return ["CONTRAST %s" % c.get("contrast", "off")]
+
+
 def display_scale(args):
     """Linux programs at the display scale Settings just set (sg-shell's
     scale_write, after LogPixels): GTK, Qt and the pointer follow at once
@@ -1893,7 +1978,7 @@ def display_scale(args):
 
 def session_start(args):
     c = load_config()
-    for f in (apply_nightlight, apply_power, apply_look):
+    for f in (apply_nightlight, apply_power, apply_look, apply_contrast):
         try:
             f(c)
         except Fail:
@@ -2307,7 +2392,7 @@ def storage(args):
 COMMANDS = {"storage": storage, "input": input_settings, "keyboard": keyboard, "sound": sound, "media": media, "bluetooth": bluetooth, "display": display, "nightlight": nightlight,
             "power": power, "power-follow": power_follow, "updates": updates, "network": network, "session-start": session_start,
             "sleep-caps": sleep_caps, "sleep": sleep_now, "shutdown": shutdown_now,
-            "lockscreen": lockscreen, "look": look, "display-scale": display_scale,
+            "lockscreen": lockscreen, "look": look, "contrast": contrast, "display-scale": display_scale,
             "printers": printers, "rotation": rotation, "autorotate": autorotate,
             "device-sounds": device_sounds, "device-sounds-run": device_sounds_run}
 

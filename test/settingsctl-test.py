@@ -1092,6 +1092,32 @@ got = calls()
 check("session-start: the kept look again", "gtk-application-prefer-dark-theme=false" in ini("gtk-4.0")
       and "gsettings set org.gnome.desktop.interface color-scheme default" in got, got)
 
+# ---- contrast: Linux programs in high contrast with Windows programs (Settings)
+with open(os.path.join(cfg, "gtk-3.0", "settings.ini"), "a") as f:
+    f.write("gtk-theme-name=sg-glass\n")
+override = os.path.join(cfg, "stained-glass", "gtk-theme-override")
+open(LOG, "w").close()
+code, lines = ctl("contrast", "on", "black")
+got = calls()
+check("contrast on black: answers it", code == 0 and "CONTRAST black" in lines, lines)
+check("contrast on black: GTK 3's HighContrastInverse theme, the file's other settings kept",
+      "gtk-theme-name=HighContrastInverse" in ini("gtk-3.0") and "gtk-font-name=Inter 10" in ini("gtk-3.0")
+      and ini("gtk-3.0").count("gtk-theme-name") == 1, ini("gtk-3.0"))
+check("contrast on black: GNOME's high-contrast on (libadwaita, the portal)",
+      "gsettings set org.gnome.desktop.a11y.interface high-contrast true" in got, got)
+check("contrast on black: the XSETTINGS manager's theme for running programs",
+      os.path.exists(override) and open(override).read().strip() == "HighContrastInverse", "")
+code, lines = ctl("contrast", "on", "white")
+check("contrast on white: HighContrast", "gtk-theme-name=HighContrast\n" in ini("gtk-3.0"), ini("gtk-3.0"))
+open(LOG, "w").close()
+code, lines = ctl("contrast", "off")
+got = calls()
+check("contrast off: the theme the user had back, high-contrast off, no override",
+      "gtk-theme-name=sg-glass" in ini("gtk-3.0") and not os.path.exists(override)
+      and "gsettings set org.gnome.desktop.a11y.interface high-contrast false" in got, ini("gtk-3.0") + "|" + str(got))
+code, lines = ctl("contrast", "on", "pink")
+check("contrast: a theme that is not black or white is refused", code == 2, lines)
+
 # ---- printers: CUPS's queues, as Settings groups them under the Windows printer
 stand_in("lpstat", """case "$1" in
   -v) echo "device for DYMO_LabelWriter_550: usb://DYMO/LabelWriter%20550?serial=0440"

@@ -792,6 +792,9 @@ sg_xsettings_conf() {
     # the scale as it is, for our GTK (sg-image gtk-scale: libgtk-3-0t64 and
     # libgtk-4-1 +sg): 1.75, not 2 -- in 1024ths; other GTKs ignore it
     [ "$_xc_p" -gt 100 ] && printf 'Gdk/SgFractionalScale %d\n' $(( 1024 * _xc_p / 100 ))
+    # high contrast (Settings, sg-settingsctl contrast): GTK 3's theme, at once
+    _xc_t=$(head -n 1 "${XDG_CONFIG_HOME:-$HOME/.config}/stained-glass/gtk-theme-override" 2>/dev/null || :)
+    case "$_xc_t" in HighContrast|HighContrastInverse) printf 'Net/ThemeName "%s"\n' "$_xc_t" ;; esac
     return 0
 }
 
