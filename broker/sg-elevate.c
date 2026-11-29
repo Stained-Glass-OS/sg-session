@@ -14,6 +14,9 @@
  * the elevated program has started (an installer that then connects to its
  * elevated copy -- Total Commander's -- gave up during the consent prompt).
  * Supported when /usr/share/stained-glass/sg-elevate.features says "ready".
+ * "3" in the --ready FILE: the program is one the SYSTEM account cannot
+ * read and the broker could not take from this program's open file
+ * (sg-imagepath.h, i1099); this then ends with 5 (access denied).
  * --code FILE: the elevated program's full exit code goes into FILE, in
  * decimal, when it ends (a Unix exit status keeps only eight bits: REAPER's
  * 1223 was 199). Supported when sg-elevate.features says "code".
@@ -31,6 +34,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <sys/stat.h>
+#include "sg-imagepath.h"
 
 static int write_full(int fd, const void *buf, size_t len)
 {
@@ -86,6 +91,7 @@ int main(int argc, char **argv)
     int fd, i, first = 1;
     unsigned char status = 2;
     const char *debug;
+    int image = -1, send_err = 0;
 
     if (!sockpath) sockpath = "/run/stained-glass-broker/broker.sock";
     int wine_mode = 0;
@@ -136,6 +142,26 @@ int main(int argc, char **argv)
             }
         }
     }
+    /* i1099: the program, opened as the person, goes with the request: the
+     * broker uses it when the SYSTEM account cannot read the program itself
+     * (sg-imagepath.h). Its place among the descriptors sent is named. */
+    send_err = debug && fcntl(2, F_GETFD) >= 0;
+    if (wine_mode && argc > first) {
+        const char *prefix = getenv("WINEPREFIX");
+        char path[4096];
+        int denied;
+        struct stat st;
+
+        if (!prefix || !*prefix) prefix = "/var/lib/stained-glass/prefix";
+        if (sg_image_unix_path(prefix, argv[first], path, sizeof(path), &denied) && !denied &&
+            (image = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK)) >= 0 &&
+            (fstat(image, &st) < 0 || !S_ISREG(st.st_mode))) { close(image); image = -1; }
+        if (image >= 0) {
+            char kv[32];
+            snprintf(kv, sizeof(kv), "SG_REQUEST_IMAGE=%d", send_err ? 1 : 0);
+            off = put(blob, off, sizeof(blob), kv);
+        }
+    }
     off = put(blob, off, sizeof(blob), "");   /* empty string separates env from argv */
     if (wine_mode) off = put(blob, off, sizeof(blob), "wine");
     for (i = first; i < argc; i++) off = put(blob, off, sizeof(blob), argv[i]);
@@ -150,20 +176,24 @@ int main(int argc, char **argv)
         return 2;
     }
     uint32_t len = (uint32_t)off;
-    if (debug && fcntl(2, F_GETFD) >= 0) {
-        /* the length, with standard error attached */
+    if (send_err || image >= 0) {
+        /* the length, with standard error (a debug request's) and the program
+         * (i1099) attached, in that order */
         struct iovec iov = { &len, sizeof(len) };
-        union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } c;
+        union { struct cmsghdr h; char buf[CMSG_SPACE(2 * sizeof(int))]; } c;
         struct msghdr msg;
-        int err = 2;
+        int fds[2], nfds = 0;
+        if (send_err) fds[nfds++] = 2;
+        if (image >= 0) fds[nfds++] = image;
         memset(&msg, 0, sizeof(msg)); memset(&c, 0, sizeof(c));
         msg.msg_iov = &iov; msg.msg_iovlen = 1;
-        msg.msg_control = c.buf; msg.msg_controllen = sizeof(c.buf);
+        msg.msg_control = c.buf; msg.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
         CMSG_FIRSTHDR(&msg)->cmsg_level = SOL_SOCKET;
         CMSG_FIRSTHDR(&msg)->cmsg_type = SCM_RIGHTS;
-        CMSG_FIRSTHDR(&msg)->cmsg_len = CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(CMSG_FIRSTHDR(&msg)), &err, sizeof(int));
+        CMSG_FIRSTHDR(&msg)->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+        memcpy(CMSG_DATA(CMSG_FIRSTHDR(&msg)), fds, nfds * sizeof(int));
         if (sendmsg(fd, &msg, 0) != (ssize_t)sizeof(len)) { close(fd); return 2; }
+        if (image >= 0) { close(image); image = -1; }
         if (write_full(fd, blob, off)) { close(fd); return 2; }
     } else if (write_full(fd, &len, sizeof(len)) || write_full(fd, blob, off)) { close(fd); return 2; }
 
@@ -172,7 +202,8 @@ int main(int argc, char **argv)
         if (!got) status = 2;
         if (ready) {
             /* the answer, for the one waiting for it (ShellExecuteEx) */
-            char c = (char)('0' + (status > 2 ? 2 : status));
+            /* '3': the SYSTEM account cannot read the program (i1099) */
+            char c = (char)('0' + (status > 3 ? 2 : status));
             int rf = open(ready, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
             if (rf >= 0) { if (write(rf, &c, 1) != 1) { /* the waiter times out */ } close(rf); }
         }
@@ -207,6 +238,7 @@ int main(int argc, char **argv)
     switch (status) {
     case 0: return 0;                                   /* launched */
     case 1: fprintf(stderr, "sg-elevate: elevation was denied\n"); return 1;
+    case 3: fprintf(stderr, "sg-elevate: the administrator account cannot read the program\n"); return 5;
     default: fprintf(stderr, "sg-elevate: elevation failed\n"); return 2;
     }
 }

@@ -1,3 +1,23 @@
+sg-session (0.1.0-312) unstable; urgency=medium
+
+  * Elevation (elev2, ledger i1099): a program the SYSTEM account cannot read
+    -- an installer whose file or folder is closed to it (an empty ACL mask
+    after chmod 600, a file moved in from elsewhere, a converted Debian home)
+    -- asked for consent and then did nothing. sg-elevate, as the person,
+    opens the program and sends the open file with the request
+    (SG_REQUEST_IMAGE); the broker, when it cannot read the program by its
+    name, uses that file only if the kernel's own name for it is the program
+    asked for (what the consent prompt shows), copies it into a folder of the
+    SYSTEM account's own (/var/lib/stained-glass/state/elevate, removed when
+    the program's tree ends) and runs the copy. With nothing it may use, the
+    request fails as access denied before any prompt ('3' for Wine, sg-elevate
+    exit 5; wine-sg 8152 shows it). No permission of the person's files
+    changes. Gate test/elevate-image-test.sh (make test-elevate-image, in make
+    test); mutants SG_MUTANT_BROKER_NO_IMAGE_CHECK,
+    SG_MUTANT_BROKER_IMAGE_ANY_FILE.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 15:34:26 -0800
+
 sg-session (0.1.0-311) unstable; urgency=medium
 
   * Settings leftovers (settings2, ledger i1122, i1123, i1118):

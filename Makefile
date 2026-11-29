@@ -536,7 +536,7 @@ lint:
 		echo "shellcheck not installed; skipping (advisory)"; \
 	fi
 
-test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit
+test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit test-elevate-image
 
 # The session's polkit agent and the broker's polkit path, on a private bus
 # with a stand-in polkitd: pkexec's request through the consent (mutants: the
@@ -865,6 +865,11 @@ test-elevate-console:
 .PHONY: test-elevate-exit
 test-elevate-exit:
 	@sh test/elevate-exit-test.sh
+
+# A program the SYSTEM account cannot read runs from the person's own open file (i1099).
+.PHONY: test-elevate-image
+test-elevate-image:
+	@sh test/elevate-image-test.sh
 
 # "Run with debugging" keeps logging when the program elevates.
 # The quiet boot on installed machines, and its recovery-mode entries.

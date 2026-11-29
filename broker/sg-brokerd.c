@@ -39,6 +39,7 @@
 #include <sys/wait.h>
 #include <syslog.h>
 #include "sg-describe.h"
+#include "sg-imagepath.h"
 
 #define MAXFIELD 256
 #define MAXBLOB  65536
@@ -1136,9 +1137,11 @@ static int debug_channels_ok(const char *v)
     return 1;
 }
 
-/* The request's length, and the standard error sent with it (a debug
- * request's), or -1. Anything else sent along is closed. */
-static int read_request_len(int conn, uint32_t *len, int *errfd)
+/* The request's length, and the descriptors sent with it: the first two
+ * (standard error of a debug request, the program of an elevation request:
+ * sg-elevate names which is which), or -1. Anything else sent along is
+ * closed. */
+static int read_request_len(int conn, uint32_t *len, int *errfd, int *second)
 {
     union { struct cmsghdr h; char buf[CMSG_SPACE(4 * sizeof(int))]; } c;
     struct iovec iov = { len, sizeof(*len) };
@@ -1146,7 +1149,7 @@ static int read_request_len(int conn, uint32_t *len, int *errfd)
     struct cmsghdr *h;
     ssize_t n;
 
-    *errfd = -1;
+    *errfd = *second = -1;
     memset(&msg, 0, sizeof(msg));
     msg.msg_iov = &iov; msg.msg_iovlen = 1;
     msg.msg_control = c.buf; msg.msg_controllen = sizeof(c.buf);
@@ -1159,6 +1162,7 @@ static int read_request_len(int conn, uint32_t *len, int *errfd)
             memcpy(fds, CMSG_DATA(h), k * sizeof(int));
             for (i = 0; i < k; i++) {
                 if (*errfd < 0) *errfd = fds[i];
+                else if (*second < 0) *second = fds[i];
                 else close(fds[i]);
             }
         }
@@ -1184,18 +1188,129 @@ static uint32_t program_code(int sfd, pid_t prog)
     return WIFEXITED(st) ? (uint32_t)WEXITSTATUS(st) : 128u + (uint32_t)WTERMSIG(st);
 }
 
+/* ---- i1099: a program the SYSTEM account cannot read (sg-imagepath.h) ---- */
+
+/* The prefix an elevated program runs in: the request's WINEPREFIX, as
+ * launch() and sg-elevated-run take it. */
+static const char *request_prefix(char **envp)
+{
+    for (; *envp; envp++)
+        if (!strncmp(*envp, "WINEPREFIX=", 11) && (*envp)[11]) return *envp + 11;
+    return "/var/lib/stained-glass/prefix";
+}
+
+/* Where copies are run from: a folder of the SYSTEM account's own, under
+ * folders nobody else may rename or replace things in. */
+static const char *g_staging_root = "/var/lib/stained-glass/state/elevate";
+
+enum image_state { IMAGE_READABLE, IMAGE_STAGE, IMAGE_DENIED };
+
+/* Can the elevated program be read? The request's program (argv[1] of
+ * "wine PROGRAM ...") by its name; else the requester's open file IMAGE,
+ * when the kernel's own name for it is that program -- what the consent
+ * prompt shows. IMAGE_DENIED: closed to this account and nothing to take
+ * it from, so the request fails as access denied, before any prompt, as
+ * Windows' CreateProcess would. A program that is not a drive path, or not
+ * there, is left to Wine as before. */
+static enum image_state check_image(char **argv, int argc, char **envp, int image)
+{
+    char path[4096], canon[PATH_MAX], kernel[PATH_MAX], link[64];
+    int denied, fd;
+    ssize_t n;
+    struct stat st;
+
+    if (argc < 2 || strcmp(argv[0], "wine")) return IMAGE_READABLE;
+    if (!sg_image_unix_path(request_prefix(envp), argv[1], path, sizeof(path), &denied)) return IMAGE_READABLE;
+#ifndef SG_MUTANT_BROKER_NO_IMAGE_CHECK
+    if (!denied) {
+        if ((fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK)) >= 0) { close(fd); return IMAGE_READABLE; }
+        if (errno != EACCES && errno != EPERM) return IMAGE_READABLE;
+    }
+    if (image < 0 || fstat(image, &st) < 0 || !S_ISREG(st.st_mode)) return IMAGE_DENIED;
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", image);
+    if ((n = readlink(link, kernel, sizeof(kernel) - 1)) <= 0) return IMAGE_DENIED;
+    kernel[n] = 0;
+    if (!sg_image_canonical(path, canon, sizeof(canon))) return IMAGE_DENIED;
+    /* past a folder this account cannot open, the request's names are as
+     * written; Windows names ignore case (the part before is the real one) */
+#ifndef SG_MUTANT_BROKER_IMAGE_ANY_FILE
+    if (strcasecmp(kernel, canon)) {
+        logmsg("the program sent is %s, not the one asked for (%s): refused", kernel, canon);
+        return IMAGE_DENIED;
+    }
+#endif
+    return IMAGE_STAGE;
+#else
+    (void)denied; (void)fd; (void)n; (void)st; (void)canon; (void)kernel; (void)link; (void)image;
+    return IMAGE_READABLE;
+#endif
+}
+
+/* Copy IMAGE into a new folder of the staging root and point argv[1] at
+ * the copy (as a Windows path on Z:). DIR gets the folder, FILE the copy. */
+static int stage_image(char **argv, char **envp, int image, char *dir, size_t dn, char *file, size_t fn)
+{
+    static char winpath[PATH_MAX + 4];
+    char kernel[PATH_MAX], link[64], buf[65536], zlink[PATH_MAX + 32], target[8];
+    const char *name, *root = getenv("SG_ELEVATE_STAGING");
+    struct stat st;
+    off_t off = 0;
+    ssize_t n;
+    int out, i;
+
+    if (!root || !*root) root = g_staging_root;
+    /* Z: must be the root, for the copy's Windows path */
+    snprintf(zlink, sizeof(zlink), "%s/dosdevices/z:", request_prefix(envp));
+    if ((n = readlink(zlink, target, sizeof(target) - 1)) != 1 || target[0] != '/') return -1;
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", image);
+    if ((n = readlink(link, kernel, sizeof(kernel) - 1)) <= 0) return -1;
+    kernel[n] = 0;
+    name = strrchr(kernel, '/') ? strrchr(kernel, '/') + 1 : kernel;
+    if (!*name) return -1;
+    if (mkdir(root, 0700) < 0 && errno != EEXIST) return -1;
+    if (lstat(root, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
+        logmsg("staging folder %s is not this account's alone", root);
+        return -1;
+    }
+    if ((size_t)snprintf(dir, dn, "%s/XXXXXX", root) >= dn || !mkdtemp(dir)) return -1;
+    if ((size_t)snprintf(file, fn, "%s/%s", dir, name) >= fn) { rmdir(dir); return -1; }
+    if ((out = open(file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0700)) < 0) { rmdir(dir); return -1; }
+    while ((n = pread(image, buf, sizeof(buf), off)) > 0) {
+        if (write_full(out, buf, (size_t)n)) { n = -1; break; }
+        off += n;
+    }
+    if (close(out) < 0 || n < 0) { unlink(file); rmdir(dir); return -1; }
+    snprintf(winpath, sizeof(winpath), "Z:%s", file);
+    for (i = 0; winpath[i]; i++) if (winpath[i] == '/') winpath[i] = '\\';
+    argv[1] = winpath;
+    return 0;
+}
+
 static int launch(char **argv, char **envp, const char *cwd, const char *system_user,
-                  const struct surface *sf, uid_t requester_uid, int conn, int errfd)
+                  const struct surface *sf, uid_t requester_uid, int conn, int errfd, int stage)
 {
     struct passwd *pw = getpwnam(system_user);
     pid_t pid = fork(), prog;
     int sfd[2];
+    char staged_dir[PATH_MAX] = "", staged_file[PATH_MAX] = "";
     if (pid < 0) return 0;
     if (pid) return 1;             /* parent: the broker keeps serving */
 
     setsid();
     signal(SIGCHLD, SIG_DFL);      /* the broker ignores it; this child waits */
     signal(SIGPIPE, SIG_IGN);
+    /* i1099: the person's own copy of a program this account cannot read */
+    if (stage >= 0) {
+        int ok = !stage_image(argv, envp, stage, staged_dir, sizeof(staged_dir), staged_file, sizeof(staged_file));
+        close(stage);
+        if (!ok) {
+            unsigned char failed = 2;
+            logmsg("could not copy the program to run it");
+            write_full(conn, &failed, 1);
+            _exit(1);
+        }
+        logmsg("the program is closed to this account: running the person's copy %s", argv[1]);
+    }
     {
         unsigned char launched = 0;
         write_full(conn, &launched, 1);
@@ -1209,6 +1324,13 @@ static int launch(char **argv, char **envp, const char *cwd, const char *system_
         code = program_code(sfd[0], prog);
         write_full(conn, &code, sizeof(code));
         close(conn);
+        if (staged_file[0]) {
+            /* the copy stays while what the program started may still read
+             * it: until sg-elevated-run (it waits for them all) is gone */
+            while (waitpid(prog, NULL, 0) < 0 && errno == EINTR) ;
+            unlink(staged_file);
+            rmdir(staged_dir);
+        }
         _exit(0);
     }
     close(conn);
@@ -1355,14 +1477,15 @@ int main(void)
         unsigned char status = 2;
         char who[MAXFIELD] = "";
         char *cwd, *p, *end, *argv[256], *envp[64];
-        int argc = 0, envc = 0, admin, errfd = -1;
+        int argc = 0, envc = 0, admin, errfd = -1, image = -1, second = -1;
 
         if (conn < 0) { if (errno == EINTR) continue; break; }
         if (getsockopt(conn, SOL_SOCKET, SO_PEERCRED, &cred, &clen) < 0 || !(rpw = getpwuid(cred.uid))) {
             close(conn); continue;
         }
-        if (read_request_len(conn, &len, &errfd) || len == 0 || len > sizeof(blob) || read_full(conn, blob, len)) {
+        if (read_request_len(conn, &len, &errfd, &second) || len == 0 || len > sizeof(blob) || read_full(conn, blob, len)) {
             if (errfd >= 0) close(errfd);
+            if (second >= 0) close(second);
             close(conn); continue;
         }
         blob[len - 1] = 0;   /* ensure the last string is terminated */
@@ -1382,6 +1505,18 @@ int main(void)
         while (p < end && *p) { if (argc < (int)(sizeof(argv)/sizeof(argv[0])) - 1) argv[argc++] = p; p += strlen(p) + 1; }
 #endif
         envp[envc] = NULL; argv[argc] = NULL;
+        /* which descriptor is the program (sg-elevate's SG_REQUEST_IMAGE, i1099) */
+        {
+            int i, which = -1;
+            for (i = 0; i < envc; i++)
+                if (!strncmp(envp[i], "SG_REQUEST_IMAGE=", 17) && (envp[i][17] == '0' || envp[i][17] == '1') && !envp[i][18])
+                    which = envp[i][17] - '0';
+            if (which == 0) { image = errfd; errfd = second; }
+            else if (which == 1) image = second;
+            else if (second >= 0) close(second);
+            second = -1;
+            if (image >= 0 && cwd[0] == '@') { close(image); image = -1; }
+        }
         /* LogonUser (wine-sg 1709): a password check and a one-time ticket;
          * never logged with its environment. It has no program to run (an
          * older broker answers a request without one with a refusal at once,
@@ -1547,6 +1682,21 @@ int main(void)
 
         logmsg("request from %s (%s): %s", rpw->pw_name, admin ? "administrator" : "standard user", argv[0]);
 
+        /* i1099: a program the SYSTEM account cannot read */
+        {
+            enum image_state is = check_image(argv, argc, envp, image);
+            if (is != IMAGE_STAGE && image >= 0) { close(image); image = -1; }
+            if (is == IMAGE_DENIED) {
+                status = 3;
+                logmsg("refused for %s: the SYSTEM account cannot read %s", rpw->pw_name, argv[1]);
+                write_full(conn, &status, 1);
+                close(conn);
+                if (errfd >= 0) close(errfd);
+                if (getenv("SG_BROKER_ONCE")) break;
+                continue;
+            }
+        }
+
         struct surface used;
         memset(&used, 0, sizeof(used));
         if (obtain_consent(admin, rpw->pw_name, cred.uid, argv, who, sizeof(who), &used)) {
@@ -1562,8 +1712,9 @@ int main(void)
                 audit(4672, 1, 12548, st, 4);
             }
             if (errfd >= 0) logmsg("with debug logging, into the requester's log");
-            if (launch(argv, envp, cwd, g_system_user, &used, cred.uid, conn, errfd)) {
+            if (launch(argv, envp, cwd, g_system_user, &used, cred.uid, conn, errfd, image)) {
                 if (errfd >= 0) close(errfd);
+                if (image >= 0) close(image);
                 logmsg("elevated for %s, authorised by %s: %s", rpw->pw_name, who[0] ? who : rpw->pw_name, argv[0]);
                 close(conn);   /* the launching child answers */
                 if (getenv("SG_BROKER_ONCE")) break;
@@ -1577,6 +1728,7 @@ int main(void)
         write_full(conn, &status, 1);
         close(conn);
         if (errfd >= 0) close(errfd);
+        if (image >= 0) close(image);
         if (getenv("SG_BROKER_ONCE")) break;   /* one request, for the gate */
     }
     return 0;
