@@ -301,6 +301,36 @@ def percent_of(dev):
     return max(vols) if vols else 0
 
 
+def app_level_of(d):
+    """A program's volume as the Volume Mixer shows it: its audio session's level
+    (ISimpleAudioVolume, 0-100), which is the stream's amplitude -- wine-sg 9416
+    keeps the session's level and the stream's linear volume the same. pactl's
+    percent is the cube root of that (50% is 12.5% amplitude): shown as is, a
+    program whose session is at 0.5 sat at 79 here, and a slider set to 30 left
+    the program at 0.03 (media3, 2026-11-28)."""
+    vols = []
+    for ch in (d.get("volume") or {}).values():
+        raw = ch.get("value")
+        if isinstance(raw, int):
+            vols.append(raw / 65536.0)
+        else:
+            m = re.match(r"\s*(\d+)%", str(ch.get("value_percent", "")))
+            if m:
+                vols.append(int(m.group(1)) / 100.0)
+    if not vols:
+        return 0
+    if os.environ.get("SG_MUTANT_APPS_PERCENT_SCALE"):
+        return int(round(max(vols) * 100))
+    return int(round(max(vols) ** 3 * 100))
+
+
+def app_raw_volume(pct):
+    """the stream volume (pactl's raw value) whose amplitude is pct percent"""
+    if os.environ.get("SG_MUTANT_APPS_PERCENT_SCALE"):
+        return "%d%%" % pct
+    return str(int(round(65536 * (pct / 100.0) ** (1 / 3.0))))
+
+
 def sound(args):
     if not args:
         out = []
@@ -343,13 +373,13 @@ def sound(args):
             props = d.get("properties") or {}
             name = props.get("application.name") or props.get("media.name") or props.get("application.process.binary") or "?"
             muted = d.get("mute") and not os.environ.get("SG_MUTANT_APPS_NO_MUTE")
-            out.append("APP %d\t%d\t%s\t%s\t%s" % (int(d.get("index", -1)), percent_of(d), yn(muted),
+            out.append("APP %d\t%d\t%s\t%s\t%s" % (int(d.get("index", -1)), app_level_of(d), yn(muted),
                                                    clean(props.get("application.process.id", "")), clean(name)))
         return out
     elif verb == "app-volume" and len(args) == 3:
         index = integer(args[1], 0, 99999, "the stream")
         pct = integer(args[2], 0, 150, "the volume")
-        run(["pactl", "set-sink-input-volume", str(index), "%d%%" % pct])
+        run(["pactl", "set-sink-input-volume", str(index), app_raw_volume(pct)])
     elif verb == "app-mute" and len(args) == 3:
         index = integer(args[1], 0, 99999, "the stream")
         on = one_of(args[2], ("yes", "no"), "mute")

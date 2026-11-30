@@ -1,3 +1,15 @@
+sg-session (0.1.0-316) unstable; urgency=medium
+
+  * The Volume Mixer's program sliders are the program's audio session
+    level, as Windows' sndvol shows it (media3, ledger i0854): sg-settingsctl
+    sound apps reports, and app-volume sets, a stream's amplitude percent
+    (wine-sg 9416 keeps a Windows program's session level equal to its
+    stream's linear volume). It reported pactl's percent, the cube root of
+    that: a slider at 30 left the program at 0.03, a program at 0.5 showed
+    79. settingsctl-test updated (mutant SG_MUTANT_APPS_PERCENT_SCALE).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 13:55:31 -0800
+
 sg-session (0.1.0-315) unstable; urgency=medium
 
   * elev3 (ledger i1153, security): an elevated program runs in the

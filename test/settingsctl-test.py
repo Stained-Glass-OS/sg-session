@@ -235,10 +235,12 @@ code, lines = ctl("sound", "mute", "sink", "bluez_output.AA_BB.1", "no")
 check("sound mute: runs pactl set-sink-mute 0", code == 0 and "pactl set-sink-mute bluez_output.AA_BB.1 0" in calls(), lines)
 # the Volume Mixer's programs (wine-sg 9416: a Windows program's session volume is its stream's)
 code, lines = ctl("sound", "apps")
-check("sound apps: the programs playing, with volume and mute",
-      code == 0 and "APP 86\t79\tno\t4242\tspotify.exe" in lines and "APP 91\t100\tyes\t5151\tFirefox" in lines, lines)
+# a program's volume is its session's level, the stream's amplitude: pactl's 79% is 0.49 (media3)
+check("sound apps: the programs playing, with their session's volume and mute",
+      code == 0 and "APP 86\t49\tno\t4242\tspotify.exe" in lines and "APP 91\t100\tyes\t5151\tFirefox" in lines, lines)
 code, lines = ctl("sound", "app-volume", "86", "50")
-check("sound app-volume: runs pactl set-sink-input-volume", code == 0 and "pactl set-sink-input-volume 86 50%" in calls(), lines)
+check("sound app-volume 50: the stream at half amplitude (pactl raw 52016, its 79%)",
+      code == 0 and "pactl set-sink-input-volume 86 52016" in calls(), lines)
 code, lines = ctl("sound", "app-mute", "91", "no")
 check("sound app-mute: runs pactl set-sink-input-mute 0", code == 0 and "pactl set-sink-input-mute 91 0" in calls(), lines)
 for bad in (["volume", "sink", "x", "151"], ["volume", "sink", "x", "-5"], ["volume", "sink", "--help", "5"],
