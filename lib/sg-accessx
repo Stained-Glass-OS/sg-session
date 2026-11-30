@@ -1,0 +1,23 @@
+#!/bin/sh
+# The keyboard's accessibility shortcuts (sg-compositor's SG_ACCESSX_COMMAND,
+# accessx.c): Shift five times "sticky", the right Shift held 8 s "filter",
+# Num Lock held 5 s "toggle", Left Alt+Left Shift+Num Lock "mouse"; Toggle
+# Keys' tones "tone-high" / "tone-low". Settings answers, as Windows'
+# sethc.exe: it asks "Do you want to turn on Sticky Keys?" (or turns the
+# feature off when it is on) and tells the compositor the answer through
+# input.conf. Started in the session's Windows side (its display and prefix).
+#   sg-accessx sticky|filter|toggle|mouse|tone-high|tone-low
+SG_LIB="${SG_LIB:-/usr/lib/stained-glass}"
+# shellcheck source=lib/sg-common.sh
+. "$SG_LIB/sg-common.sh"
+case "${1:-}" in sticky|filter|toggle|mouse|tone-high|tone-low) ;; *) echo "usage: sg-accessx FEATURE" >&2; exit 2 ;; esac
+_env=$(sg_session_env)
+[ -r "$_env" ] || exit 0
+set -a
+# shellcheck disable=SC1090
+. "$_env"
+set +a
+_wine="${SG_WINE_DIR:-/opt/wine-sg}/bin/wine"
+_settings="${SG_ACCESSX_SETTINGS:-/usr/libexec/stained-glass/shell/sg-settings64.exe}"
+[ -x "$_wine" ] && [ -f "$_settings" ] || exit 0
+exec "$_wine" "$_settings" --sethc "$1" </dev/null >/dev/null 2>&1

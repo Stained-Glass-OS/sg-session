@@ -1,3 +1,17 @@
+sg-session (0.1.0-318) unstable; urgency=medium
+
+  * access1 (ledger i0954): the keyboard's accessibility features reach the
+    compositor (sg-compositor 0.2.0+sg89's accessx.c): sg-settingsctl input
+    access STICKY FILTER WAIT DELAY REPEAT BOUNCE TOGGLE MOUSE keeps Windows'
+    flags in input.conf (ACCESS line; Windows' defaults when none), and the
+    compositor's shortcut keys (Shift five times, the right Shift held 8 s,
+    Num Lock held 5 s, Left Alt+Left Shift+Num Lock) and Toggle Keys' tones
+    run sg-accessx (SG_ACCESSX_COMMAND, set by sg-session-start), which
+    starts Settings' --sethc in the session's Windows side -- "Do you want to
+    turn on Sticky Keys?", as Windows' sethc.exe. settingsctl-test covers it.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 15:35:04 -0800
+
 sg-session (0.1.0-317) unstable; urgency=medium
 
   * decide1 (ledger i0979, David 2026-11-28): network discovery finds Windows

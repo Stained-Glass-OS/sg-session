@@ -605,6 +605,19 @@ code2, lines2 = ctl("input")
 check("input left-handed yes: the primary button is the right one for every program (input.conf left_handed=1)",
       code == 0 and "left_handed=1" in ic and "BUTTONS left-handed\tyes" in lines2, (ic, lines2))
 ctl("input", "left-handed", "no")
+code, lines = ctl("input")
+check("input: the keyboard's accessibility features at Windows' defaults (available, shortcuts on)",
+      "ACCESS 510\t126,1000,1000,500,0\t62\t62" in lines, lines)
+code, lines = ctl("input", "access", "511", "127", "500", "800", "300", "40", "63", "62")
+with open(os.path.join(ENV["XDG_CONFIG_HOME"], "stained-glass", "input.conf")) as f:
+    ic = f.read()
+code2, lines2 = ctl("input")
+check("input access: Sticky Keys, Filter Keys (with its times) and Toggle Keys for the compositor, the rest kept",
+      code == 0 and "sticky=511" in ic and "filter=127,500,800,300,40" in ic and "toggle=63" in ic
+      and "mousekeys=62" in ic and "left_handed=0" in ic and "ACCESS 511\t127,500,800,300,40\t63\t62" in lines2, (ic, lines2))
+code, lines = ctl("input", "access", "x", "1", "2", "3", "4", "5", "6", "7")
+check("input access: a flag that is not a number is refused", code == 2, lines)
+ctl("input", "access", "510", "126", "1000", "1000", "500", "0", "62", "62")
 code, lines = ctl("input", "speed", "mouse", "21")
 code2, lines2 = ctl("input", "repeat", "10", "30")
 code3, lines3 = ctl("input", "touchpad", "fly", "yes")
