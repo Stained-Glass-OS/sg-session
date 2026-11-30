@@ -4,8 +4,9 @@
 # What File Explorer's Network folder shows (wine-sg 0469), one name per line
 # in OUT (UTF-8), for the signed-in user:
 #   computers  the computers on the local network: those that announce file
-#              sharing over mDNS (Samba, Macs, NASes -- avahi) and those that
-#              answer NetBIOS name queries (Windows PCs)
+#              sharing over mDNS (Samba, Macs, NASes -- avahi), those that
+#              answer WS-Discovery (Windows 10/11 PCs, other Stained Glass
+#              PCs: sg-wsd-probe) and those that answer NetBIOS name queries
 #   shares     SERVER's shared folders (smbclient; the user's Kerberos ticket
 #              on a domain, else as a guest). Hidden shares (ending in $),
 #              as Windows hides them.
@@ -41,6 +42,8 @@ computers)
         if command -v avahi-browse >/dev/null; then
             timeout 4 avahi-browse -tpr _smb._tcp 2>/dev/null | awk -F';' '$1 == "=" { print $7 }' | sed 's/\.local$//'
         fi
+        wsd=${SG_WSD_PROBE:-$(dirname "$0")/sg-wsd-probe}
+        [ -x "$wsd" ] && timeout 8 "$wsd" 2>/dev/null
         if command -v nmblookup >/dev/null; then
             for ip in $(timeout 4 nmblookup '*' 2>/dev/null | awk '/<00>/ { print $1 }'); do
                 timeout 2 nmblookup -A "$ip" 2>/dev/null | awk '/<00> -/ && !/<GROUP>/ { print $1; exit }'

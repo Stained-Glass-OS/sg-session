@@ -384,7 +384,8 @@ def read_registry_rules(path=None):
 # FirewallPolicy\{DomainProfile,StandardProfile,PublicProfile}.
 POLICY_KEY = "[system\\\\currentcontrolset\\\\services\\\\sharedaccess\\\\parameters\\\\firewallpolicy\\\\"
 POLICY_PROFILES = {"domainprofile": "domain", "standardprofile": "private", "publicprofile": "public"}
-SETTINGS = ("DoNotAllowExceptions", "DefaultInboundAction", "DisableNotifications", "AllowInboundEchoRequest")
+SETTINGS = ("DoNotAllowExceptions", "DefaultInboundAction", "DisableNotifications", "AllowInboundEchoRequest",
+            "DisableUnicastResponsesToMulticastBroadcast")
 
 
 def read_registry_settings(path=None):
@@ -731,8 +732,14 @@ def rule_matches(r, l):
 
 def group_rules(conf):
     out = []
+    dc = read_role().get("role") == "dc"
     for g in GROUP_ORDER:
         profiles = conf.groups.get(g, set())
+        # the Domain Controller group's ports (445, 135, 389... on every network) are a domain
+        # controller's: elsewhere a system service on one of them (File Sharing's smbd on 445)
+        # follows its own group -- File and Printer Sharing, never Public (decide1)
+        if g == "domain-controller" and not dc:
+            profiles = set()
         for proto, ports in GROUPS[g][2]:
             out.append(Rule("group:" + g, bool(profiles), "allow", profiles, proto, parse_ports(ports), "@system",
                             GROUPS[g][0], "built-in"))
@@ -814,10 +821,42 @@ def nft_quote(s):
     return '"%s"' % re.sub(r'[^A-Za-z0-9_.:@+-]', "_", s)
 
 
+# Discovery's answers (ledger i0979, David 2026-11-28): this PC asks the network who is there -- a
+# WS-Discovery Probe to 239.255.255.250 / ff02::c port 3702 (Windows PCs answer only that), a
+# NetBIOS name query broadcast to port 137 -- and the answers come back unicast, from each computer,
+# to the port the question went out from. To conntrack they are new connections, and they were
+# dropped. As Windows Defender Firewall lets unicast responses to multicast and broadcast in for 3
+# seconds, the answers to this PC's own questions come in for 3 seconds after each one: only UDP,
+# only to the address and port the question was sent from, only on the networks where Network
+# Discovery is on (never Public), and not where a program turned unicast responses off
+# (DisableUnicastResponsesToMulticastBroadcast, Windows' setting). Nothing else is opened.
+DISCOVERY_WINDOW = "3s"
+
+
+def discovery_profiles(conf):
+    return [p for p in PROFILES if p != "public" and p in conf.groups.get("network-discovery", set())
+            and not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]
+
+
 def ruleset(conf, plan, ifaces):
     """The whole table, as nft -f text. ifaces: {interface: profile}."""
     t = ["table inet %s {" % TABLE,
          '\tcomment "Stained Glass Firewall (sg-firewall): made by the program, changes here are replaced"']
+    discovery = discovery_profiles(conf)
+    if discovery:
+        for fam, typ in (("4", "ipv4_addr"), ("6", "ipv6_addr")):
+            t += ["\tset discovery_reply%s {" % fam,
+                  "\t\ttype %s . inet_service" % typ,
+                  "\t\tflags dynamic,timeout",
+                  "\t\ttimeout %s" % DISCOVERY_WINDOW,
+                  "\t}"]
+        t += ["\tchain output {",
+              "\t\ttype filter hook output priority filter; policy accept;",
+              "\t\t# this PC's own discovery questions: their answers may come in for %s" % DISCOVERY_WINDOW,
+              "\t\tip daddr 239.255.255.250 udp dport 3702 update @discovery_reply4 { ip saddr . udp sport }",
+              "\t\tip6 daddr ff02::c udp dport 3702 update @discovery_reply6 { ip6 saddr . udp sport }",
+              "\t\tudp dport 137 fib daddr type broadcast update @discovery_reply4 { ip saddr . udp sport }",
+              "\t}"]
     for p in PROFILES:
         for kind, src in (("allow", plan.open[p]), ("block", plan.block[p])):
             for proto in ("tcp", "udp"):
@@ -868,6 +907,10 @@ def ruleset(conf, plan, ifaces):
                 continue
             t.append("\t\ttcp dport @%s_block_tcp drop" % p)
             t.append("\t\tudp dport @%s_block_udp drop" % p)
+            if p in discovery:
+                t.append("\t\t# the answers to this PC's own discovery questions (WS-Discovery, NetBIOS)")
+                t.append("\t\tip daddr . udp dport @discovery_reply4 accept")
+                t.append("\t\tip6 daddr . udp dport @discovery_reply6 accept")
             t.append("\t\ttcp dport @%s_allow_tcp accept" % p)
             t.append("\t\tudp dport @%s_allow_udp accept" % p)
             if setting(conf, p, "DefaultInboundAction") == 0:

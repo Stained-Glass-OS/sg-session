@@ -23,6 +23,9 @@ override_dh_installsystemd:
 	# The firewall: enabled and started (an upgrade's postinst sets it up
 	# first: sg-firewall migrate keeps what the machine serves reachable).
 	dh_installsystemd --name=sg-firewall
+	# Network discovery's publication (WS-Discovery): enabled and started; it
+	# publishes only on networks where Network Discovery is on, never Public.
+	dh_installsystemd --name=sg-wsd-publish
 	# Setup's installer: the socket is enabled everywhere and exists only on
 	# a live boot (ConditionKernelCommandLine); the service is per connection.
 	dh_installsystemd sg-installd.socket

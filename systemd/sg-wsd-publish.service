@@ -1,0 +1,27 @@
+# This PC on the Network of the Windows PCs around it, as Windows' Function
+# Discovery Resource Publication (sg-wsd-publish): WS-Discovery on UDP 3702
+# and the computer's metadata on TCP 5357 -- only on the networks where
+# Network Discovery is on, never Public (it follows Stained Glass Firewall's
+# status, and the firewall's Network Discovery group lets the questions in
+# on the same networks).
+[Unit]
+Description=Stained Glass network discovery (publishes this PC by WS-Discovery)
+Documentation=https://freesoft.page/docs/guide/07-firewall.html
+After=network.target sg-firewall.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/stained-glass/sg-wsd-publish
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

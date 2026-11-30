@@ -55,6 +55,11 @@ MUTANTS = {
     "FW_NO_DEFAULT_ALLOW": ('if setting(conf, p, "DefaultInboundAction") == 0:', 'if False:'),
     # pushed settings are not taken
     "FW_NO_SETTING_PUSH": ('if t > mtime and rid.startswith("setting:"):', 'if False:'),
+    # the Domain Controller group (445 on every network) applies on every PC (decide1)
+    "FW_DC_GROUP_EVERYWHERE": ('if g == "domain-controller" and not dc:', 'if False:'),
+    # discovery's answers let in on Public networks too (decide1)
+    "FW_DISCOVERY_PUBLIC": ('if p != "public" and p in conf.groups.get("network-discovery", set())',
+                            'if p in conf.groups.get("network-discovery", set()) | {"public"}'),
     # a new network is Private
     "FW_NEW_NETWORK_PRIVATE": ('cat = conf.networks.get(uuid_, ["public"])[0]', 'cat = conf.networks.get(uuid_, ["private"])[0]'),
 }
@@ -220,6 +225,7 @@ def run_checks(fw, t):
         ("tcp6", "00000000000000000000000000000000:0D3D", "0A", 0, 108),   # sg-rdpd [::]:3389
         ("tcp", "00000000:1B58", "0A", 990, 109),      # a Windows program nobody told us about :7000
         ("tcp", "0100007F:1B59", "01", ME, 110),       # a connection, not a listener
+        ("tcp", "00000000:01BD", "0A", 0, 111),        # File Sharing's smbd :445
     ], {
         11: ("/usr/sbin/sshd", ["sshd: /usr/sbin/sshd -D"], 0, [101]),
         12: ("/usr/sbin/cupsd", ["/usr/sbin/cupsd"], 0, [102]),
@@ -228,6 +234,7 @@ def run_checks(fw, t):
         15: ("/usr/bin/python3.13", ["python3", "/home/me/bin/chat.py"], ME, [105, 106]),
         16: ("/usr/sbin/avahi-daemon", ["avahi-daemon: running"], 107, [107]),
         17: ("/usr/libexec/stained-glass/sg-rdp-authd", ["sg-rdp-authd", "3389"], 0, [108]),
+        18: ("/usr/sbin/smbd", ["/usr/sbin/smbd", "--foreground"], 0, [111]),
     })
     hints = {103: {"program": SONOS, "uid": ME, "pid": 4242, "proto": "tcp", "port": 3400, "time": time.time()}}
     ls = fw.identify(fw.scan_listeners(proc), hints)
@@ -249,6 +256,8 @@ def run_checks(fw, t):
     check(state[("tcp", 22)] == ("allowed", set(fw.PROFILES)), "SSH: allowed on every network (the built-in group)")
     check(state[("tcp", 3389)] == ("allowed", set(fw.PROFILES)), "Remote Desktop: allowed on every network while it listens")
     check(state[("udp", 5353)] == ("allowed", {"domain", "private"}), "mDNS: Private (and Domain) only")
+    check(state[("tcp", 445)] == ("allowed", {"domain", "private"}),
+          "File Sharing's smbd (445): Private and Domain only, never Public -- the Domain Controller group is a DC's")
     check(state[("tcp", 8080)][0] == "blocked", "a system service without a rule: blocked, nobody asked")
     check(state[("tcp", 3400)][0] == "ask", "a Windows program listening without a rule: asked about")
     check(state[("tcp", 9000)][0] == "ask", "a person's Linux program listening without a rule: asked about too")
@@ -294,6 +303,11 @@ def run_checks(fw, t):
     priv = text.split("chain private {")[1].split("}")[0]
     check("echo-request" not in pub and "echo-request" in priv, "ping answered on Private, not Public")
     check(pub.rstrip().endswith("counter drop"), "Public ends in drop")
+    check("update @discovery_reply4 { ip saddr . udp sport }" in text and "239.255.255.250 udp dport 3702" in text
+          and "udp dport 137 fib daddr type broadcast" in text,
+          "this PC's own discovery questions (WS-Discovery, NetBIOS broadcast) open a 3 s window")
+    check("@discovery_reply4 accept" in priv and "@discovery_reply" not in pub,
+          "...for their answers on Private networks, never Public")
     conf.profiles["public"] = False
     pub_off = fw.ruleset(conf, plan, {}).split("chain public {")[1].split("}")[0]
     check("accept" in pub_off and "drop" not in pub_off, "the firewall off for Public: everything in")

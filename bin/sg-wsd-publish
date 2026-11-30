@@ -1,0 +1,319 @@
+#!/usr/bin/python3
+# sg-wsd-publish -- this PC on the Network of the Windows PCs around it, as Windows' Function
+# Discovery Resource Publication publishes a Windows PC (ledger i0979, David 2026-11-28): a
+# WS-Discovery responder (UDP 3702: Hello, Bye, ProbeMatch, ResolveMatch) and the computer's
+# metadata (TCP 5357: a WS-Transfer Get answers "pub:Computer NAME/Workgroup:WORKGROUP"), so File
+# Explorer on Windows 10/11 lists this PC under Network.
+#
+# Only on the networks where Network Discovery is on, never Public, as Windows publishes: it reads
+# Stained Glass Firewall's status (/run/stained-glass-firewall/status: each network's interface and
+# category, and the Network Discovery group's networks) every few seconds, answers only what
+# arrives on those interfaces, says Hello when one starts and Bye when it stops (a network made
+# Public, Network Discovery turned off, the service stopped). Nothing goes out on other networks.
+# The firewall lets the questions in on the same networks (its Network Discovery group).
+#
+#   sg-wsd-publish            (sg-wsd-publish.service)
+#   sg-wsd-publish --once     print the networks it would publish on and exit
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import fcntl
+import os
+import re
+import select
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ENV = os.environ.get
+STATUS = ENV("SG_WSD_STATUS", "/run/stained-glass-firewall/status")
+SMB_CONF = ENV("SG_WSD_SMB_CONF", "/etc/samba/smb.conf")
+UDP_PORT = int(ENV("SG_WSD_PORT", "3702"))
+HTTP_PORT = int(ENV("SG_WSD_HTTP_PORT", "5357"))
+GROUP = "239.255.255.250"
+EVERY = float(ENV("SG_WSD_EVERY", "3"))
+
+NS = ('xmlns:soap="http://www.w3.org/2003/05/soap-envelope" '
+      'xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" '
+      'xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" '
+      'xmlns:wsx="http://schemas.xmlsoap.org/ws/2004/09/mex" '
+      'xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof" '
+      'xmlns:pnpx="http://schemas.microsoft.com/windows/pnpx/2005/10" '
+      'xmlns:pub="http://schemas.microsoft.com/windows/pub/2005/07"')
+DISCOVERY_TO = "urn:schemas-xmlsoap-org:ws:2005:04:discovery"
+ANONYMOUS = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
+ACT = "http://schemas.xmlsoap.org/ws/2005/04/discovery/"
+TYPES = "wsdp:Device pub:Computer"
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def machine_uuid():
+    """A stable endpoint for this PC, not its machine-id itself."""
+    try:
+        mid = open(ENV("SG_WSD_MACHINE_ID", "/etc/machine-id")).read().strip()
+    except OSError:
+        mid = socket.gethostname()
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "stained-glass-wsd:" + mid))
+
+
+def computer_name():
+    name = socket.gethostname().split(".")[0].upper()
+    name = re.sub(r"[^A-Z0-9-]", "-", name)[:15] or "STAINED-GLASS"
+    group = "WORKGROUP"
+    try:
+        for line in open(SMB_CONF, errors="replace"):
+            m = re.match(r"\s*workgroup\s*=\s*(\S+)", line, re.I)
+            if m:
+                group = m.group(1).upper()
+                break
+    except OSError:
+        pass
+    return name, group
+
+
+def esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+class Publisher:
+    def __init__(self):
+        self.endpoint = "urn:uuid:" + machine_uuid()
+        self.instance = int(time.time())
+        self.sequence = "urn:uuid:" + str(uuid.uuid4())
+        self.number = 0
+        self.active = {}            # interface -> its IPv4 address
+        self.lock = threading.Lock()
+
+    # --- which networks -------------------------------------------------------------
+    def wanted(self):
+        """{interface: address} of the networks Network Discovery is on (never Public)."""
+        try:
+            lines = open(STATUS).read().splitlines()
+        except OSError:
+            return {}
+        groups, nets = set(), []
+        for l in lines:
+            f = l.split("\t")
+            if f[0] == "group" and len(f) >= 3 and f[1] == "network-discovery":
+                listed = {"domain", "private", "public"} if f[2] == "all" else set(f[2].split(","))
+                groups = listed & {"domain", "private"}
+            elif f[0] == "network" and len(f) >= 4:
+                nets.append((f[2], f[3]))
+            elif f[0] == "state" and len(f) >= 2 and f[1] != "running":
+                return {}
+        out = {}
+        for dev, category in nets:
+            if category in groups and dev:
+                addr = if_addr(dev)
+                if addr:
+                    out[dev] = addr
+        return out
+
+    # --- messages ---------------------------------------------------------------------
+    def header(self, to, action, relates=None):
+        with self.lock:
+            self.number += 1
+            n = self.number
+        h = ("<wsa:To>%s</wsa:To><wsa:Action>%s</wsa:Action><wsa:MessageID>urn:uuid:%s</wsa:MessageID>"
+             % (to, action, uuid.uuid4()))
+        if relates:
+            h += "<wsa:RelatesTo>%s</wsa:RelatesTo>" % esc(relates)
+        h += ('<wsd:AppSequence InstanceId="%d" SequenceId="%s" MessageNumber="%d"/>'
+              % (self.instance, self.sequence, n))
+        return h
+
+    def envelope(self, header, body):
+        return ('<?xml version="1.0" encoding="utf-8"?><soap:Envelope %s><soap:Header>%s</soap:Header>'
+                '<soap:Body>%s</soap:Body></soap:Envelope>' % (NS, header, body)).encode()
+
+    def xaddrs(self, addr):
+        return "http://%s:%d/%s" % (addr, HTTP_PORT, self.endpoint[len("urn:uuid:"):])
+
+    def match(self, kind, addr):
+        return ("<wsd:%sMatch><wsa:EndpointReference><wsa:Address>%s</wsa:Address></wsa:EndpointReference>"
+                "<wsd:Types>%s</wsd:Types><wsd:XAddrs>%s</wsd:XAddrs><wsd:MetadataVersion>1</wsd:MetadataVersion>"
+                "</wsd:%sMatch>" % (kind, self.endpoint, TYPES, self.xaddrs(addr), kind))
+
+    def hello(self, addr):
+        body = ("<wsd:Hello><wsa:EndpointReference><wsa:Address>%s</wsa:Address></wsa:EndpointReference>"
+                "<wsd:Types>%s</wsd:Types><wsd:XAddrs>%s</wsd:XAddrs><wsd:MetadataVersion>1</wsd:MetadataVersion>"
+                "</wsd:Hello>" % (self.endpoint, TYPES, self.xaddrs(addr)))
+        return self.envelope(self.header(DISCOVERY_TO, ACT + "Hello"), body)
+
+    def bye(self):
+        body = ("<wsd:Bye><wsa:EndpointReference><wsa:Address>%s</wsa:Address></wsa:EndpointReference></wsd:Bye>"
+                % self.endpoint)
+        return self.envelope(self.header(DISCOVERY_TO, ACT + "Bye"), body)
+
+    def metadata(self, relates):
+        name, group = computer_name()
+        body = ('<wsx:Metadata>'
+                '<wsx:MetadataSection Dialect="http://schemas.xmlsoap.org/ws/2006/02/devprof/ThisDevice">'
+                '<wsdp:ThisDevice><wsdp:FriendlyName>%s</wsdp:FriendlyName><wsdp:FirmwareVersion>1.0'
+                '</wsdp:FirmwareVersion><wsdp:SerialNumber>1</wsdp:SerialNumber></wsdp:ThisDevice>'
+                '</wsx:MetadataSection>'
+                '<wsx:MetadataSection Dialect="http://schemas.xmlsoap.org/ws/2006/02/devprof/ThisModel">'
+                '<wsdp:ThisModel><wsdp:Manufacturer>Stained Glass OS</wsdp:Manufacturer>'
+                '<wsdp:ModelName>Stained Glass OS</wsdp:ModelName><pnpx:DeviceCategory>Computers'
+                '</pnpx:DeviceCategory></wsdp:ThisModel></wsx:MetadataSection>'
+                '<wsx:MetadataSection Dialect="http://schemas.xmlsoap.org/ws/2006/02/devprof/Relationship">'
+                '<wsdp:Relationship Type="http://schemas.xmlsoap.org/ws/2006/02/devprof/host"><wsdp:Host>'
+                '<wsa:EndpointReference><wsa:Address>%s</wsa:Address></wsa:EndpointReference>'
+                '<wsdp:Types>pub:Computer</wsdp:Types><wsdp:ServiceId>%s</wsdp:ServiceId>'
+                '<pub:Computer>%s/Workgroup:%s</pub:Computer></wsdp:Host></wsdp:Relationship>'
+                '</wsx:MetadataSection></wsx:Metadata>'
+                % (esc(name), self.endpoint, self.endpoint, esc(name), esc(group)))
+        head = ("<wsa:To>%s</wsa:To><wsa:Action>http://schemas.xmlsoap.org/ws/2004/09/transfer/GetResponse"
+                "</wsa:Action><wsa:MessageID>urn:uuid:%s</wsa:MessageID><wsa:RelatesTo>%s</wsa:RelatesTo>"
+                % (ANONYMOUS, uuid.uuid4(), esc(relates)))
+        return self.envelope(head, body)
+
+
+def if_addr(dev):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        raw = fcntl.ioctl(s.fileno(), 0x8915, struct.pack("256s", dev.encode()[:15]))   # SIOCGIFADDR
+        return socket.inet_ntoa(raw[20:24])
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def text_of(data, tag):
+    m = re.search(r"<(?:[A-Za-z0-9_]+:)?%s[^>]*>([^<]*)</" % tag, data)
+    return m.group(1).strip() if m else ""
+
+
+def run(pub):
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp.setsockopt(socket.IPPROTO_IP, socket.IP_PKTINFO, 1)
+    udp.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+    udp.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+    udp.bind(("", UDP_PORT))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            local = self.connection.getsockname()[0]
+            if local not in pub.active.values():
+                self.send_error(404)      # not on a network it publishes on
+                return
+            n = int(self.headers.get("Content-Length") or 0)
+            data = self.rfile.read(min(n, 65536)).decode("utf-8", "replace")
+            if "transfer/Get" not in text_of(data, "Action"):
+                self.send_error(400)
+                return
+            body = pub.metadata(text_of(data, "MessageID"))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/soap+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    http = ThreadingHTTPServer(("", HTTP_PORT), Handler)
+    http.daemon_threads = True
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+
+    def multicast(addr, msg):
+        try:
+            udp.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(addr))
+            udp.sendto(msg, (GROUP, UDP_PORT))
+        except OSError as e:
+            log("send on %s: %s" % (addr, e))
+
+    def update():
+        want = pub.wanted()
+        for dev, addr in list(pub.active.items()):
+            if want.get(dev) != addr:
+                multicast(addr, pub.bye())
+                try:
+                    udp.setsockopt(socket.IPPROTO_IP, socket.IP_DROP_MEMBERSHIP,
+                                   socket.inet_aton(GROUP) + socket.inet_aton(addr))
+                except OSError:
+                    pass
+                del pub.active[dev]
+                log("stopped publishing on %s (%s)" % (dev, addr))
+        for dev, addr in want.items():
+            if dev not in pub.active:
+                try:
+                    udp.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                                   socket.inet_aton(GROUP) + socket.inet_aton(addr))
+                except OSError as e:
+                    log("join on %s: %s" % (dev, e))
+                    continue
+                pub.active[dev] = addr
+                multicast(addr, pub.hello(addr))
+                log("publishing on %s (%s)" % (dev, addr))
+
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *a: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *a: stop.append(1))
+    next_check = 0
+    while not stop:
+        now = time.monotonic()
+        if now >= next_check:
+            update()
+            next_check = now + EVERY
+        try:
+            r, _, _ = select.select([udp], [], [], max(0.1, next_check - time.monotonic()))
+        except InterruptedError:
+            continue
+        if not r:
+            continue
+        try:
+            data, anc, _, src = udp.recvmsg(65536, socket.CMSG_SPACE(12))
+        except OSError:
+            continue
+        local = None
+        for level, typ, cdata in anc:
+            if level == socket.IPPROTO_IP and typ == socket.IP_PKTINFO and len(cdata) >= 12:
+                local = socket.inet_ntoa(cdata[4:8])          # ipi_spec_dst: the address it came to us on
+        if local is None or local not in pub.active.values():
+            continue                                          # not a network it publishes on
+        text = data.decode("utf-8", "replace")
+        action = text_of(text, "Action")
+        relates = text_of(text, "MessageID")
+        if action == ACT + "Probe":
+            types = text_of(text, "Types").split()
+            if types and not any(t.split(":")[-1] in ("Device", "Computer") for t in types):
+                continue
+            body = "<wsd:ProbeMatches>%s</wsd:ProbeMatches>" % pub.match("Probe", local)
+            msg = pub.envelope(pub.header(ANONYMOUS, ACT + "ProbeMatches", relates), body)
+        elif action == ACT + "Resolve":
+            if text_of(text, "Address") != pub.endpoint:
+                continue
+            body = "<wsd:ResolveMatches>%s</wsd:ResolveMatches>" % pub.match("Resolve", local)
+            msg = pub.envelope(pub.header(ANONYMOUS, ACT + "ResolveMatches", relates), body)
+        else:
+            continue
+        try:
+            udp.sendto(msg, src)
+        except OSError:
+            pass
+    for dev, addr in list(pub.active.items()):
+        multicast(addr, pub.bye())
+    http.shutdown()
+
+
+def main():
+    pub = Publisher()
+    if sys.argv[1:] == ["--once"]:
+        for dev, addr in sorted(pub.wanted().items()):
+            print("%s\t%s" % (dev, addr))
+        return
+    run(pub)
+
+
+if __name__ == "__main__":
+    main()

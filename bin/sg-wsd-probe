@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+# sg-wsd-probe [SECONDS] -- the computers on the local network that answer WS-Discovery, one name
+# per line: what Windows 10 and 11 PCs announce themselves with (Function Discovery Resource
+# Publication). They answer no NetBIOS wildcard query and no mDNS, so File Explorer's Network
+# folder (sg-netbrowse computers) never listed them (ledger i0979).
+#
+# As Windows' Function Discovery does: a Probe for "wsdp:Device pub:Computer" multicast to
+# 239.255.255.250:3702 (sent twice, as WS-Discovery's UDP retransmission), the ProbeMatches that
+# come back unicast to the port it went out from (sg-firewall lets those in for 3 seconds after the
+# Probe on networks where Network Discovery is on), then a WS-Transfer Get of each computer's
+# metadata at its XAddrs for its name (pub:Computer "NAME/Workgroup:..." or "NAME/Domain:...").
+# Only the standard messages go out: nothing about the person or this PC beyond a random MessageID.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import os
+import re
+import socket
+import sys
+import threading
+import time
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+
+GROUP = (os.environ.get("SG_WSD_GROUP", "239.255.255.250"), int(os.environ.get("SG_WSD_PORT", "3702")))
+WAIT = float(sys.argv[1]) if len(sys.argv) > 1 else 2.5
+NS = {
+    "soap": "http://www.w3.org/2003/05/soap-envelope",
+    "wsa": "http://schemas.xmlsoap.org/ws/2004/08/addressing",
+    "wsd": "http://schemas.xmlsoap.org/ws/2005/04/discovery",
+}
+PROBE = """<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" \
+xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" \
+xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery" \
+xmlns:wsdp="http://schemas.xmlsoap.org/ws/2006/02/devprof" \
+xmlns:pub="http://schemas.microsoft.com/windows/pub/2005/07">\
+<soap:Header><wsa:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</wsa:To>\
+<wsa:Action>http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</wsa:Action>\
+<wsa:MessageID>urn:uuid:%s</wsa:MessageID></soap:Header>\
+<soap:Body><wsd:Probe><wsd:Types>wsdp:Device pub:Computer</wsd:Types></wsd:Probe></soap:Body></soap:Envelope>"""
+GET = """<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" \
+xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing">\
+<soap:Header><wsa:To>%s</wsa:To>\
+<wsa:Action>http://schemas.xmlsoap.org/ws/2004/09/transfer/Get</wsa:Action>\
+<wsa:MessageID>urn:uuid:%s</wsa:MessageID>\
+<wsa:ReplyTo><wsa:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</wsa:Address></wsa:ReplyTo>\
+</soap:Header><soap:Body/></soap:Envelope>"""
+
+
+def probe():
+    """{endpoint address: [xaddr, ...]} of the computers that answered."""
+    found = {}
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+    s.bind(("0.0.0.0", 0))
+    msg = (PROBE % uuid.uuid4()).encode()
+    s.sendto(msg, GROUP)
+    end, resent = time.monotonic() + WAIT, False
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        if not resent and left < WAIT - 0.25:
+            s.sendto(msg, GROUP)
+            resent = True
+        s.settimeout(min(left, 0.25) if not resent else left)
+        try:
+            data, _ = s.recvfrom(65536)
+        except socket.timeout:
+            continue
+        except OSError:
+            break
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            continue
+        for m in root.iter("{%s}ProbeMatch" % NS["wsd"]):
+            types = (m.findtext("wsd:Types", "", NS) or "").split()
+            if not any(t.endswith(":Computer") for t in types):
+                continue
+            addr = m.findtext("wsa:EndpointReference/wsa:Address", "", NS).strip()
+            xaddrs = [x for x in (m.findtext("wsd:XAddrs", "", NS) or "").split() if x.startswith("http://")]
+            if addr and xaddrs:
+                found.setdefault(addr, xaddrs)
+    s.close()
+    return found
+
+
+def computer_name(addr, xaddrs, out):
+    for x in xaddrs:
+        req = urllib.request.Request(x, data=(GET % (addr, uuid.uuid4())).encode(),
+                                     headers={"Content-Type": "application/soap+xml",
+                                              "User-Agent": "WSDAPI"})
+        try:
+            with urllib.request.urlopen(req, timeout=2) as r:
+                body = r.read(262144).decode("utf-8", "replace")
+        except Exception:
+            continue
+        m = re.search(r"<(?:[A-Za-z0-9_]+:)?Computer>([^<]+)</(?:[A-Za-z0-9_]+:)?Computer>", body)
+        if m:
+            out.append(m.group(1).split("/", 1)[0].strip())
+            return
+
+
+def main():
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the local network, never a proxy
+    urllib.request.install_opener(opener)
+    names, threads = [], []
+    for addr, xaddrs in probe().items():
+        t = threading.Thread(target=computer_name, args=(addr, xaddrs, names), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join(3)
+    for n in sorted(set(names)):
+        if re.fullmatch(r"[A-Za-z0-9._-]{1,63}", n):
+            print(n)
+
+
+if __name__ == "__main__":
+    main()

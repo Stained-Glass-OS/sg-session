@@ -1,3 +1,35 @@
+sg-session (0.1.0-317) unstable; urgency=medium
+
+  * decide1 (ledger i0979, David 2026-11-28): network discovery finds Windows
+    PCs and publishes this PC, on networks where Network Discovery is on,
+    never Public.
+    - sg-firewall: the answers to this PC's own discovery questions (a
+      WS-Discovery Probe to 239.255.255.250/ff02::c port 3702, a NetBIOS
+      broadcast to port 137) come in for 3 seconds after each question, only
+      UDP, only to the address and port the question went out from, as
+      Windows Defender Firewall's unicast response to multicast/broadcast;
+      honours Windows' DisableUnicastResponsesToMulticastBroadcast. Nothing
+      else is opened.
+    - sg-wsd-probe (new): WS-Discovery Probe for pub:Computer and each
+      answer's metadata (name); sg-netbrowse computers lists those names, so
+      File Explorer's Network shows Windows 10/11 PCs.
+    - sg-wsd-publish + sg-wsd-publish.service (new, DynamicUser): this PC by
+      WS-Discovery (UDP 3702, metadata on TCP 5357, the Network Discovery
+      group's ports), as Function Discovery Resource Publication; follows the
+      firewall's status, says Bye when a network becomes Public or Network
+      Discovery is turned off.
+    - sg-firewall: the Domain Controller group (445, 135, 389... on every
+      network) applies on a domain controller only. Elsewhere it opened any
+      system service listening on 445 on Public networks too -- File
+      Sharing's smbd (sg-shell 0.1.0-349) follows File and Printer Sharing,
+      Private and Domain only.
+    test/discovery-netns-test.sh (new, make test-discovery); mutants
+    FW_NO_DISCOVERY_WINDOW, FW_DISCOVERY_PUBLIC, WSD_PUBLISH_PUBLIC;
+    firewall-test.py: smbd on 445 never Public, the discovery window only on
+    Private (mutants FW_DC_GROUP_EVERYWHERE, FW_DISCOVERY_PUBLIC).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 16:00:00 -0800
+
 sg-session (0.1.0-316) unstable; urgency=medium
 
   * The Volume Mixer's program sliders are the program's audio session

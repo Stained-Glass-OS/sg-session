@@ -155,7 +155,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -m 0755 setup/sg-oobed $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	install -d $(DESTDIR)$(PREFIX)/libexec/stained-glass
 	install -m 0755 setup/sg-installd setup/sg-live-setup $(DESTDIR)$(PREFIX)/libexec/stained-glass/
-	install -m 0755 bin/sg-eject bin/sg-netbrowse $(DESTDIR)$(PREFIX)/libexec/stained-glass/
+	install -m 0755 bin/sg-eject bin/sg-netbrowse bin/sg-wsd-probe bin/sg-wsd-publish $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	@if [ -f build/sg-polimport ]; then \
 	    install -d $(DESTDIR)$(PREFIX)/libexec/stained-glass; \
 	    install -m 0755 build/sg-polimport $(DESTDIR)$(PREFIX)/libexec/stained-glass/; \
@@ -290,6 +290,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -m 0644 systemd/sg-brokerd.service \
 	    systemd/sg-prefix-init.service systemd/sg-wineserver.service \
 	    systemd/sg-lockd.service systemd/sg-update-prepare.service systemd/sg-defender.service systemd/sg-firewall.service \
+	    systemd/sg-wsd-publish.service \
 	    systemd/sg-update-prepare.timer systemd/sg-update-download.service systemd/sg-installd.socket \
 	    systemd/sg-installd@.service systemd/sg-rdpd.service \
 	    systemd/sg-netmountd.socket systemd/sg-netmountd@.service \
@@ -336,6 +337,14 @@ test-firewall:
 	@sh test/firewall-netns-test.sh
 	@for m in FW_ACCEPT_ALL FW_FLUSH FW_NO_LISTEN; do \
 	    if sh test/firewall-netns-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
+	    echo "mutant $$m caught"; done
+
+# Network discovery in a real kernel (needs sudo -n; 77 without): the answers to this PC's own
+# discovery questions for 3 s on Private networks, and its WS-Discovery publication (i0979).
+test-discovery:
+	@sh test/discovery-netns-test.sh
+	@for m in FW_NO_DISCOVERY_WINDOW FW_DISCOVERY_PUBLIC WSD_PUBLISH_PUBLIC; do \
+	    if sh test/discovery-netns-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
 	    echo "mutant $$m caught"; done
 
 # Every script is POSIX sh. shellcheck is advisory when absent so a bare
@@ -431,6 +440,7 @@ lint:
 	@[ "$$(id -u)" = 0 ] || ! SG_MUTANT_NETCTL_SYSCTL_NOOP=1 python3 test/netctl-test.py >/dev/null 2>&1 || { echo "netctl-test: mutant NETCTL_SYSCTL_NOOP survived"; exit 1; }
 	@[ "$$(id -u)" = 0 ] || ! SG_MUTANT_NETCTL_TCP_ANY=1 python3 test/netctl-test.py >/dev/null 2>&1 || { echo "netctl-test: mutant NETCTL_TCP_ANY survived"; exit 1; }
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' bin/sg-firewall
+	@python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' bin/sg-wsd-probe bin/sg-wsd-publish
 	@python3 test/firewall-test.py >/dev/null || python3 test/firewall-test.py
 	@for m in $$(python3 test/firewall-test.py --list-mutants); do ! python3 test/firewall-test.py --mutant $$m >/dev/null 2>&1 || { echo "firewall mutant $$m survived"; exit 1; }; done
 	@python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' bin/sg-wam-msal bin/sg-wam-redirect
@@ -531,7 +541,7 @@ lint:
 	@# no user-visible "Windows" as our name (Microsoft's trademark); tools/trademark-allow.txt for exceptions
 	@python3 tools/trademark-check.py --allow tools/trademark-allow.txt greeter setup bin lib pdf speech domain rdp broker admin procagent config systemd
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -s sh -e SC1091 $(BINS) $(LIBS) convert/sg-convert-root convert/hooks/sg-convert convert/scripts/local-premount/sg-convert kernel/85-sg-boot-space.install kernel/94-sg-restore-points.install kernel/95-sg-grub-bios.install test/grub-bios-test.sh test/boot-space-test.sh test/restore-points-test.sh test/boot-health-test.sh test/snapshot-test.sh bin/sg-profile-create bin/sg-app-defaults bin/sg-shared-home bin/sg-eject bin/sg-netbrowse test/netbrowse-test.sh bin/sg-rdp-cert setup/sg-installd setup/sg-live-setup setup/sg-oobed domain/sg-domain-groups domain/sg-domain-logon test/setup-e2e.sh test/oobe-e2e.sh test/oobe-early-input-test.sh test/oobe-fallback-test.sh test/oobe-user-test.sh test/media-test.sh test/polkit-admins-test.sh test/programdata-repair-test.sh test/programfiles-repair-test.sh test/netmount-guest-test.sh test/netmount-logon-test.sh test/netmount-listing-test.sh test/netmount-signout-test.sh test/netmount-unreachable-test.sh test/netmount-noshare-test.sh test/netmount-savedcred-test.sh \
+		shellcheck -s sh -e SC1091 $(BINS) $(LIBS) convert/sg-convert-root convert/hooks/sg-convert convert/scripts/local-premount/sg-convert kernel/85-sg-boot-space.install kernel/94-sg-restore-points.install kernel/95-sg-grub-bios.install test/grub-bios-test.sh test/boot-space-test.sh test/restore-points-test.sh test/boot-health-test.sh test/snapshot-test.sh bin/sg-profile-create bin/sg-app-defaults bin/sg-shared-home bin/sg-eject bin/sg-netbrowse test/netbrowse-test.sh test/discovery-netns-test.sh bin/sg-rdp-cert setup/sg-installd setup/sg-live-setup setup/sg-oobed domain/sg-domain-groups domain/sg-domain-logon test/setup-e2e.sh test/oobe-e2e.sh test/oobe-early-input-test.sh test/oobe-fallback-test.sh test/oobe-user-test.sh test/media-test.sh test/polkit-admins-test.sh test/programdata-repair-test.sh test/programfiles-repair-test.sh test/netmount-guest-test.sh test/netmount-logon-test.sh test/netmount-listing-test.sh test/netmount-signout-test.sh test/netmount-unreachable-test.sh test/netmount-noshare-test.sh test/netmount-savedcred-test.sh \
 		    test/rdp-stream-e2e.sh test/rdp-shadow-e2e.sh test/scratch-home.sh || exit 1; \
 		echo "shellcheck OK"; \
 	else \
