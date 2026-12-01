@@ -291,7 +291,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	    systemd/sg-prefix-init.service systemd/sg-wineserver.service \
 	    systemd/sg-lockd.service systemd/sg-update-prepare.service systemd/sg-defender.service systemd/sg-firewall.service \
 	    systemd/sg-wsd-publish.service \
-	    systemd/sg-update-prepare.timer systemd/sg-update-download.service systemd/sg-installd.socket \
+	    systemd/sg-update-prepare.timer systemd/sg-update-download.service systemd/sg-update-install.service systemd/sg-installd.socket \
 	    systemd/sg-installd@.service systemd/sg-rdpd.service \
 	    systemd/sg-netmountd.socket systemd/sg-netmountd@.service \
 	    systemd/sg-netd.socket systemd/sg-netd@.service \

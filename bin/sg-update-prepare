@@ -59,6 +59,14 @@ make_plan() {
 # button) downloads anyway.
 EVEN_METERED=${SG_UPDATE_EVEN_METERED:-}
 [ "${1:-}" = --even-metered ] && EVEN_METERED=1
+# "sg-update-prepare --install-now" (sg-update-install.service: Settings > Updates' Install now,
+# GitHub #25): download and install the updates at once, on the running system, instead of at
+# the next restart -- the person asked for it, so a metered network does not hold it back.
+# PackageKit installs them as it does any package (the apt hook still takes the restore point
+# first); what takes effect only at the next start (a new kernel, Wine, the compositor, the
+# session) writes /run/reboot-required, and the session's restart notice says so.
+INSTALL_NOW=
+[ "${1:-}" = --install-now ] && { INSTALL_NOW=1; EVEN_METERED=1; }
 DEFERRED=
 metered() {
     [ "$EVEN_METERED" = 1 ] && return 1
@@ -73,10 +81,12 @@ metered() {
 mkdir -p "$STATE"
 chmod 755 "$STATE"
 WATCH=
+INSTALLING=
 finish() {
     if [ -n "$WATCH" ]; then kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; fi
     write_progress
-    if [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then echo ready
+    if [ -n "$INSTALLING" ]; then echo idle
+    elif [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then echo ready
     elif [ -n "$DEFERRED" ]; then echo metered
     else echo idle; fi | publish state
 }
@@ -169,12 +179,52 @@ if [ -x "$APTSRC" ]; then
 fi
 pk refresh || log "PackageKit could not refresh every package list; going on with the lists here"
 
+# ---- Install now (--install-now) -------------------------------------------------------------
+# The packages whose new version takes effect only at the next start: the kernel, Wine (running
+# programs keep the old one until they end), the compositor and the session, the C library,
+# systemd, D-Bus. Anything else (a browser, an app) is simply new from its next start.
+CORE_PKGS=${SG_UPDATE_CORE_PKGS:-'linux-image-* wine-sg* sg-compositor sg-session sg-shell sg-wine-mono libc6 systemd dbus*'}
+core_versions() {
+    # shellcheck disable=SC2086  # one pattern per word
+    dpkg-query -W -f '${Package} ${Version}\n' $CORE_PKGS 2>/dev/null | sort
+}
+install_now() {
+    INSTALLING=1
+    rm -f "$STATE/installed"
+    echo installing | publish state
+    # an update staged for the next boot would install the same packages again
+    if [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then
+        log "installing now: the update staged for the next restart is cancelled"
+        pk offline-cancel || true
+    fi
+    _before=$(core_versions)
+    ( while :; do write_progress; sleep 1; done ) &
+    WATCH=$!
+    log "installing available updates now"
+    out=$(pkcon --noninteractive update 2>&1) && rc=0 || rc=$?
+    printf '%s\n' "$out"
+    kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; WATCH=
+    case $rc in
+        0|5) ;;
+        *) log "installing failed ($rc)"; printf 'failed\t%s\n' "$rc" | publish installed; return "$rc" ;;
+    esac
+    if [ "$(core_versions)" != "$_before" ] && [ "${SG_MUTANT:-}" != INSTALL_NOW_NO_RESTART ]; then
+        log "updated parts of the system take effect at the next restart"
+        _rr=${SG_REBOOT_REQUIRED:-/run/reboot-required}
+        [ -e "$_rr" ] || printf '*** System restart required: updates to Stained Glass OS ***\n' > "$_rr" 2>/dev/null || :
+    fi
+    if [ "$rc" = 5 ]; then log "no updates available"; printf 'none\n' | publish installed
+    else log "updates installed"; printf 'done\n' | publish installed; fi
+    return 0
+}
+
 make_plan
 if metered; then
     DEFERRED=1
     log "the network is metered: the updates wait for a network that is not metered"
     exit 0
 fi
+if [ -n "$INSTALL_NOW" ]; then install_now; exit $?; fi
 echo downloading | publish state
 ( while :; do write_progress; sleep 1; done ) &
 WATCH=$!

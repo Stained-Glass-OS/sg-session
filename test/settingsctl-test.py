@@ -990,8 +990,46 @@ calls()
 code, lines = ctl("updates", "download")
 check("updates download: on a metered network, sg-update-download (downloads anyway)",
       code == 0 and "systemctl start --no-block sg-update-download.service" in calls(), (code, lines))
-code, lines = ctl("updates", "install")
+code, lines = ctl("updates", "frobnicate")
 check("updates refuses other words", code == 2, (code, lines))
+# Install now (GitHub #25): sg-update-install installs on the running system
+calls()
+code, lines = ctl("updates", "install")
+check("updates install: starts sg-update-install (polkit allows the person at the PC)",
+      code == 0 and "systemctl start --no-block sg-update-install.service" in calls(), (code, lines))
+ENV["SG_REBOOT_REQUIRED"] = os.path.join(tmp, "reboot-required")
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("installing\n")
+code, lines = ctl("updates", "progress")
+check("updates progress: installing now", "INSTALLING yes" in lines and "DOWNLOADING no" in lines and
+      "RESTART no" in lines and not any(l.startswith("INSTALLED") for l in lines), lines)
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("idle\n")
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "installed"), "w") as f:
+    f.write("done\n")
+open(ENV["SG_REBOOT_REQUIRED"], "w").close()
+code, lines = ctl("updates", "progress")
+check("updates progress: installed, a restart finishes it", "INSTALLING no" in lines and "INSTALLED done" in lines and
+      "RESTART yes" in lines, lines)
+# Update history (GitHub #25): every entry, newest first, rotated logs too, each package's versions
+import gzip
+logdir = os.path.join(tmp, "aptlog")
+os.makedirs(logdir)
+ENV["SG_APT_LOG_DIR"] = logdir
+with gzip.open(os.path.join(logdir, "history.log.1.gz"), "wt") as f:
+    f.write("\nStart-Date: 2026-11-01  09:00:00\nCommandline: apt-get install foo\n"
+            "Install: foo:amd64 (1.0-1), libbar1:amd64 (2.0-1, automatic)\nEnd-Date: 2026-11-01  09:00:05\n")
+with open(os.path.join(logdir, "history.log"), "w") as f:
+    f.write("\nStart-Date: 2026-12-01  10:00:00\nCommandline: packagekit role='update-packages'\n"
+            "Upgrade: wine-sg:amd64 (10.0-1273, 10.0-1274), sg-session:amd64 (0.1.0-320, 0.1.0-322)\n"
+            "Remove: oldthing:amd64 (3.1)\nEnd-Date: 2026-12-01  10:00:30\n")
+code, lines = ctl("updates", "history")
+ent = [l for l in lines if l.startswith("ENTRY ")]
+check("updates history: every entry, newest first, the rotated (gzip) log too",
+      code == 0 and ent == ["ENTRY 2026-12-01  10:00:00\t3", "ENTRY 2026-11-01  09:00:00\t2"], (code, lines))
+check("updates history: each package with its old and new version",
+      "CHANGE Updated\twine-sg\t10.0-1273\t10.0-1274" in lines and "CHANGE Updated\tsg-session\t0.1.0-320\t0.1.0-322" in lines and
+      "CHANGE Removed\toldthing\t3.1\t-" in lines and "CHANGE Installed\tlibbar1\t-\t2.0-1" in lines, lines)
 
 # ---- (vpn2) "Set as metered connection": through sg-netctl
 calls()

@@ -55,6 +55,7 @@ override_dh_installsystemd:
 	dh_installsystemd sg-update-prepare.timer
 	dh_installsystemd --no-start sg-update-prepare.service
 	dh_installsystemd --no-start sg-update-download.service
+	dh_installsystemd --no-start sg-update-install.service
 	# Machine Group Policy on a domain member: at boot (the service, never
 	# started by the package) and every 90 minutes (the timer). Both do
 	# nothing unless the machine has a role (ConditionPathExists).

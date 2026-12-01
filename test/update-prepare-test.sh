@@ -70,6 +70,54 @@ sh "$HERE/bin/sg-update-prepare" --even-metered >/dev/null 2>&1
     || { echo "FAIL  --even-metered: state $(cat "$T/state/state" 2>/dev/null)"; RC=1; }
 echo "u 4" > "$T/metered"
 
+# Install now (GitHub #25, sg-update-install.service): an update staged for the next restart is
+# cancelled, the updates are installed on the running system, the state goes installing -> idle
+# with the result "done", and a new version of a part that takes effect only at the next start
+# (here wine-sg) asks for a restart through /run/reboot-required.
+cat > "$T/bin/pkcon" <<'W'
+#!/bin/sh
+case "$*" in
+*offline-cancel*) rm -f "$SG_SYSTEM_UPDATE"; echo cancel >> "$T/inst-order" ;;
+*"update --only-download"*) echo only-download >> "$T/inst-order" ;;
+*" update"*|update) cat "$SG_UPDATE_STATE/state" > "$T/inst-midstate"; touch "$T/inst-done"; echo update >> "$T/inst-order" ;;
+esac
+exit 0
+W
+cat > "$T/bin/dpkg-query" <<'W'
+#!/bin/sh
+case "$*" in
+*Status-Abbrev*) ;;
+*'${Package} ${Version}'*) [ -e "$T/inst-done" ] && echo "wine-sg 10.0-1274" || echo "wine-sg 10.0-1273" ;;
+esac
+W
+chmod +x "$T/bin/pkcon" "$T/bin/dpkg-query"
+for mutant in "" INSTALL_NOW_NO_RESTART; do
+    rm -rf "$T/archives" "$T/state" "$T/inst-"* "$T/reboot-required"; mkdir -p "$T/archives/partial" "$T/state"
+    touch "$T/system-update"
+    T="$T" SG_REBOOT_REQUIRED="$T/reboot-required" SG_MUTANT="$mutant" sh "$HERE/bin/sg-update-prepare" --install-now >/dev/null 2>&1; rc=$?
+    ok=0
+    [ $rc = 0 ] && [ "$(cat "$T/inst-midstate" 2>/dev/null)" = installing ] && [ "$(cat "$T/state/state")" = idle ] &&
+        [ "$(cat "$T/state/installed")" = done ] && [ ! -e "$T/system-update" ] &&
+        [ "$(tr '\n' ' ' < "$T/inst-order")" = "cancel update " ] && [ -e "$T/reboot-required" ] && ok=1
+    if [ -z "$mutant" ]; then
+        [ $ok = 1 ] && echo "PASS  install now: the staged update cancelled, installed while running, state idle/done, a restart asked for the new Wine" \
+            || { echo "FAIL  install now: rc $rc, mid '$(cat "$T/inst-midstate" 2>/dev/null)', state '$(cat "$T/state/state")', result '$(cat "$T/state/installed" 2>/dev/null)', order '$(cat "$T/inst-order" 2>/dev/null)', reboot $([ -e "$T/reboot-required" ] && echo yes || echo no)"; RC=1; }
+    else
+        [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
+    fi
+done
+# nothing of the system's own changed (only an app): no restart asked for
+cat > "$T/bin/dpkg-query" <<'W'
+#!/bin/sh
+case "$*" in *'${Package} ${Version}'*) echo "wine-sg 10.0-1273" ;; esac
+W
+rm -rf "$T/state" "$T/inst-"* "$T/reboot-required"; mkdir -p "$T/state"
+T="$T" SG_REBOOT_REQUIRED="$T/reboot-required" sh "$HERE/bin/sg-update-prepare" --install-now >/dev/null 2>&1
+[ "$(cat "$T/state/installed")" = done ] && [ ! -e "$T/reboot-required" ] \
+    && echo "PASS  install now: only apps updated, no restart asked for" \
+    || { echo "FAIL  install now without system parts: result $(cat "$T/state/installed" 2>/dev/null), reboot $([ -e "$T/reboot-required" ] && echo yes || echo no)"; RC=1; }
+rm -f "$T/bin/dpkg-query"
+
 # A cut-short installation (dpkg "interrupted"): the stuck packages are
 # replaced by newer versions, the rest configured, before PackageKit runs.
 R="$T/repair"; mkdir -p "$R"

@@ -9,11 +9,16 @@
 // On a metered network the check leaves the download waiting, as Windows
 // Update does; Settings' Download starts sg-update-download.service, which
 // downloads anyway (vpn2) -- the person's choice, as Windows' Download button.
+// Install now (GitHub #25) starts sg-update-install.service: the same updates
+// from the same sources, installed at once instead of at the next restart --
+// what anyone at the PC may already cause by restarting it, as Windows
+// Update's Install now is open to them too.
 polkit.addRule(function(action, subject) {
     if (action.id != "org.freedesktop.systemd1.manage-units")
         return polkit.Result.NOT_HANDLED;
     var unit = action.lookup("unit");
-    if ((unit != "sg-update-prepare.service" && unit != "sg-update-download.service") ||
+    if ((unit != "sg-update-prepare.service" && unit != "sg-update-download.service" &&
+         unit != "sg-update-install.service") ||
         action.lookup("verb") != "start")
         return polkit.Result.NOT_HANDLED;
     if (subject.local && subject.active)

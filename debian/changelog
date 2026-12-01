@@ -1,3 +1,26 @@
+sg-session (0.1.0-323) unstable; urgency=medium
+
+  * Updates: Install now and the whole update history (GitHub #25, David
+    2026-12-01).
+    - sg-update-prepare --install-now (sg-update-install.service): downloads
+      and installs the updates on the running system through PackageKit,
+      instead of at the next restart; an update staged for the next restart
+      is cancelled first (pkcon offline-cancel). The apt hook still takes
+      the restore point. When the kernel, Wine, the compositor, the session,
+      the C library, systemd or D-Bus changed, /run/reboot-required asks for
+      a restart (the session's restart notice); apps alone need none. State
+      "installing", result in /run/sg-update/installed (done|none|failed).
+    - polkit: the person at the PC may start it, as the check (the same
+      updates from the same sources a restart installs).
+    - sg-settingsctl updates install; updates progress adds INSTALLING,
+      INSTALLED and RESTART; updates history: every apt history entry,
+      rotated (gzip) logs too, newest first, each package's old and new
+      version, and Stained Glass OS's own packages' versions now.
+    - Tests: update-prepare-test (install now; mutant INSTALL_NOW_NO_RESTART;
+      apps only: no restart), settingsctl-test (install, progress, history).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 11:30:09 -0800
+
 sg-session (0.1.0-322) unstable; urgency=medium
 
   * multimon3 (ledger i1331, GitHub #17): sg-settingsctl display layout tells

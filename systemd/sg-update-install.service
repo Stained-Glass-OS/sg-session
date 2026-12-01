@@ -1,0 +1,17 @@
+[Unit]
+Description=Stained Glass OS: install updates now
+Documentation=man:pkcon(1)
+# Settings > Updates' Install now (GitHub #25): download and install the
+# updates on the running system instead of at the next restart (see
+# sg-update-prepare --install-now). What takes effect only at the next start
+# asks for a restart through /run/reboot-required.
+Wants=network-online.target
+After=network-online.target packagekit.service
+Conflicts=sg-update-prepare.service sg-update-download.service
+ConditionPathExists=/usr/bin/pkcon
+ConditionKernelCommandLine=!sg.snapshot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sg-update-prepare --install-now
+Nice=5

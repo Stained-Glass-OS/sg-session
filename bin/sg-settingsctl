@@ -1688,6 +1688,80 @@ def update_progress():
     out.append("DOWNLOADING %s" % yn(st == "downloading"))
     # (vpn2) the last check found the network metered and left the updates waiting
     out.append("METERED %s" % yn(st == "metered"))
+    # Install now (GitHub #25): under way, how the last one ended (done | none | failed),
+    # and whether what it installed waits for a restart
+    out.append("INSTALLING %s" % yn(st == "installing"))
+    try:
+        with open(os.path.join(state, "installed"), encoding="utf-8") as f:
+            res = f.read().split("\t")[0].strip()
+        if res in ("done", "none", "failed"):
+            out.append("INSTALLED %s" % res)
+    except OSError:
+        pass
+    out.append("RESTART %s" % yn(os.path.exists(os.environ.get("SG_REBOOT_REQUIRED", "/run/reboot-required"))))
+    return out
+
+
+# the packages that make up Stained Glass OS itself, for the versions Update history names
+# (GitHub #25: "fixed in package version x.x")
+SG_PACKAGES = ("stained-glass-*", "sg-*", "wine-sg*")
+
+
+def update_history(limit=200):
+    """Every update apt has recorded, newest first, from history.log and its rotated copies:
+    ENTRY when<TAB>packages-in-it, then one CHANGE action<TAB>package<TAB>old<TAB>new per package
+    (at most LIMIT of them; MORE count for the rest). Then VERSION package<TAB>version for
+    Stained Glass OS's own packages."""
+    import glob
+    import gzip
+    logdir = os.environ.get("SG_APT_LOG_DIR", "/var/log/apt")
+    files = sorted(glob.glob(os.path.join(logdir, "history.log.*.gz")),
+                   key=lambda f: int(re.search(r"\.(\d+)\.gz$", f).group(1)) if re.search(r"\.(\d+)\.gz$", f) else 0,
+                   reverse=True)
+    files.append(os.path.join(logdir, "history.log"))
+    entries = []
+    for path in files:
+        try:
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for block in text.split("\n\n"):
+            when, changes = None, []
+            for line in block.splitlines():
+                if line.startswith("Start-Date: "):
+                    when = line[12:].strip()
+                m = re.match(r"(Install|Upgrade|Downgrade|Remove|Purge|Reinstall): (.*)", line)
+                if not m:
+                    continue
+                # "pkg:arch (old, new), pkg:arch (ver, automatic), pkg:arch (ver)"
+                for pm in re.finditer(r"([^\s,:]+)(?::[^\s(]+)? \(([^)]*)\)", m.group(2)):
+                    vers = [v.strip() for v in pm.group(2).split(",") if v.strip() != "automatic"]
+                    act = m.group(1)
+                    if act == "Upgrade" and len(vers) >= 2:
+                        changes.append(("Updated", pm.group(1), vers[0], vers[1]))
+                    elif act == "Downgrade" and len(vers) >= 2:
+                        changes.append(("Downgraded", pm.group(1), vers[0], vers[1]))
+                    elif act in ("Install", "Reinstall"):
+                        changes.append(("Installed" if act == "Install" else "Reinstalled", pm.group(1), "", vers[0] if vers else ""))
+                    else:
+                        changes.append(("Removed", pm.group(1), vers[0] if vers else "", ""))
+            if when and changes:
+                entries.append((when, changes))
+    out = []
+    for when, changes in reversed(entries):
+        out.append("ENTRY %s\t%d" % (clean(when), len(changes)))
+        for act, pkg, old, new in sorted(changes, key=lambda c: c[1])[:limit]:
+            out.append("CHANGE %s\t%s\t%s\t%s" % (act, clean(pkg), clean(old) or "-", clean(new) or "-"))
+        if len(changes) > limit:
+            out.append("MORE %d" % (len(changes) - limit))
+    ver = run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\n"] + list(SG_PACKAGES),
+              timeout=30, check=False)
+    for line in sorted(ver.splitlines(), key=lambda l: l.split("\t")[1] if l.count("\t") == 2 else l):
+        p = line.split("\t")
+        if len(p) == 3 and p[0].startswith("ii"):
+            out.append("VERSION %s\t%s" % (clean(p[1]), clean(p[2])))
     return out
 
 
@@ -1698,6 +1772,13 @@ def updates(args):
         # anyone at the PC may check (config/polkit/50-stained-glass-updates.rules)
         run(["systemctl", "start", "--no-block", "sg-update-prepare.service"], timeout=30)
         return []
+    if args == ["install"]:
+        # Install now (GitHub #25): sg-update-install.service downloads and installs the updates
+        # on the running system (polkit lets the person at the PC start it, as the check)
+        run(["systemctl", "start", "--no-block", "sg-update-install.service"], timeout=30)
+        return []
+    if args == ["history"]:
+        return update_history()
     if args == ["download"]:
         # Settings > Updates' Download on a metered network (vpn2): the person asks for it, as
         # Windows Update's Download button does -- sg-update-download.service downloads anyway
@@ -1705,7 +1786,7 @@ def updates(args):
         run(["systemctl", "start", "--no-block", "sg-update-download.service"], timeout=30)
         return []
     if args:
-        raise Fail("invalid", "usage: updates [check|download|progress]")
+        raise Fail("invalid", "usage: updates [check|download|install|history|progress]")
     out = []
     progress = update_progress()
     if "DOWNLOADING yes" in progress and not os.environ.get("SG_MUTANT_UPDATES_APT_WHILE_DOWNLOADING"):
