@@ -541,7 +541,7 @@ lint:
 	@# no user-visible "Windows" as our name (Microsoft's trademark); tools/trademark-allow.txt for exceptions
 	@python3 tools/trademark-check.py --allow tools/trademark-allow.txt greeter setup bin lib pdf speech domain rdp broker admin procagent config systemd
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		shellcheck -s sh -e SC1091 $(BINS) $(LIBS) convert/sg-convert-root convert/hooks/sg-convert convert/scripts/local-premount/sg-convert kernel/85-sg-boot-space.install kernel/94-sg-restore-points.install kernel/95-sg-grub-bios.install test/grub-bios-test.sh test/boot-space-test.sh test/restore-points-test.sh test/boot-health-test.sh test/snapshot-test.sh bin/sg-profile-create bin/sg-app-defaults bin/sg-shared-home bin/sg-eject bin/sg-netbrowse test/netbrowse-test.sh test/discovery-netns-test.sh bin/sg-rdp-cert setup/sg-installd setup/sg-live-setup setup/sg-oobed domain/sg-domain-groups domain/sg-domain-logon test/setup-e2e.sh test/oobe-e2e.sh test/oobe-early-input-test.sh test/oobe-fallback-test.sh test/oobe-user-test.sh test/media-test.sh test/polkit-admins-test.sh test/programdata-repair-test.sh test/programfiles-repair-test.sh test/netmount-guest-test.sh test/netmount-logon-test.sh test/netmount-listing-test.sh test/netmount-signout-test.sh test/netmount-unreachable-test.sh test/netmount-noshare-test.sh test/netmount-savedcred-test.sh \
+		shellcheck -s sh -e SC1091 $(BINS) $(LIBS) convert/sg-convert-root convert/hooks/sg-convert convert/scripts/local-premount/sg-convert kernel/85-sg-boot-space.install kernel/94-sg-restore-points.install kernel/95-sg-grub-bios.install test/grub-bios-test.sh test/boot-space-test.sh test/restore-points-test.sh test/boot-health-test.sh test/snapshot-test.sh bin/sg-profile-create bin/sg-app-defaults bin/sg-shared-home bin/sg-eject bin/sg-netbrowse test/netbrowse-test.sh test/discovery-netns-test.sh bin/sg-rdp-cert setup/sg-installd setup/sg-live-setup setup/sg-oobed domain/sg-domain-groups domain/sg-domain-logon test/setup-e2e.sh test/oobe-e2e.sh test/oobe-early-input-test.sh test/oobe-fallback-test.sh test/oobe-user-test.sh test/media-test.sh test/polkit-admins-test.sh test/programdata-repair-test.sh test/programfiles-repair-test.sh test/netmount-guest-test.sh test/netmount-logon-test.sh test/netmount-listing-test.sh test/netmount-signout-test.sh test/netmount-unreachable-test.sh test/netmount-noshare-test.sh test/netmount-savedcred-test.sh test/signout-procs-gate.sh \
 		    test/rdp-stream-e2e.sh test/rdp-shadow-e2e.sh test/scratch-home.sh || exit 1; \
 		echo "shellcheck OK"; \
 	else \
@@ -980,6 +980,15 @@ winlogon-probe: build/winlogon-probe.exe
 build/winlogon-probe.exe: test/winlogon-probe.c
 	@mkdir -p build
 	x86_64-w64-mingw32-gcc -O1 -o $@ test/winlogon-probe.c -ladvapi32
+
+# Signing out ends the session's processes (i1292): test/signout-procs-gate.sh runs in a
+# QA VM (root, the user signed in) with this probe beside it (Start's Sign out:
+# ExitWindowsEx EWX_LOGOFF). Mutant: SG_MUTANT_SIGNOUT_LEAVES_PROCESSES in the session.
+.PHONY: signout-probe
+signout-probe: build/signout-probe.exe
+build/signout-probe.exe: test/signout-probe.c
+	@mkdir -p build
+	x86_64-w64-mingw32-gcc -O1 -o $@ test/signout-probe.c
 
 # Windowed Setup fits the screen (i0555): an 800x600 shell desktop and a 1280x800 one.
 # Xvfb listens: on a shared host run it inside a private network namespace.

@@ -419,4 +419,8 @@ fi
 # A shell that keeps dying is not restarted forever: more than
 # SG_SHELL_MAX_RESTARTS abnormal exits inside SG_SHELL_RESTART_WINDOW seconds
 # ends the session, with a log line saying why.
-sg_supervise_shell "$GEOM"
+_rc=0
+sg_supervise_shell "$GEOM" || _rc=$?
+# the session's end: what is left of it ends too, as on Windows (i1292)
+sg_end_session_processes
+exit "$_rc"

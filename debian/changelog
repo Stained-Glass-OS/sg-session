@@ -1,3 +1,22 @@
+sg-session (0.1.0-321) unstable; urgency=medium
+
+  * multimon3 (ledger i1292): signing out ends every process of the session,
+    as Windows does. The shell's end left the session's windowless and Linux
+    helpers running in the signed-out session (sg-linuxapp64.exe --watch,
+    sg-settingsctl device-sounds-run and its udevadm monitor, any daemon a
+    program forked) until the next sign-in or for ever. sg-run-explorer now
+    ends what is left in its own login session's scope (session-N.scope)
+    that belongs to the user -- TERM, then KILL after SG_SIGNOUT_GRACE
+    (2 s) -- keeping its own line (the compositor); other sessions and other
+    accounts are never touched (logind's KillUserProcesses would end every
+    session's, an ssh login's tmux too). Gate test/signout-procs-gate.sh (QA
+    VM, signed in; probe make signout-probe, Start's ExitWindowsEx
+    EWX_LOGOFF): 0.1.0-320 FAIL 1-3 (stand-in daemon, device-sounds-run,
+    udevadm monitor, sg-linuxapp64 --watch left), fixed PASS 4/4, mutant
+    SG_MUTANT_SIGNOUT_LEAVES_PROCESSES FAIL 1-3.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 04:20:00 -0800
+
 sg-session (0.1.0-320) unstable; urgency=medium
 
   * access2 (ledger i1275, i1277): sg-accessx passes Sticky Keys' sounds

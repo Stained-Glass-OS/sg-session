@@ -186,6 +186,58 @@ sg_supervise_shell() {
     done
 }
 
+# Signing out ends every process of the session, as Windows does (ledger
+# i1292). The shell's end (wineboot --end-session closed the windows and the
+# desktop) left the session's windowless and Linux helpers running in the
+# signed-out session: sg-linuxapp64.exe --watch, sg-settingsctl
+# device-sounds-run and its udevadm monitor, and every daemon a program forked
+# -- kept until the next sign-in, or for ever. logind's KillUserProcesses
+# would do it, but for every session on the machine (an ssh login's tmux too),
+# so the session does it itself: what is left in this login session's own
+# scope (session-N.scope) and belongs to this user is asked to end (TERM),
+# then made to (KILL) after SG_SIGNOUT_GRACE seconds. This script's own line
+# (the compositor, which ends with it) is kept; another session's or another
+# account's processes are never touched. Mutant SG_MUTANT_SIGNOUT_LEAVES_PROCESSES.
+sg_session_pids() {
+    # the pids in this login session's scope that are this user's, except
+    # this shell and its ancestors; empty outside a session-N.scope
+    _sp_cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
+    case "$_sp_cg" in */session-*.scope) ;; *) return 0 ;; esac
+    [ -r "/sys/fs/cgroup$_sp_cg/cgroup.procs" ] || return 0
+    _sp_keep=" $$ "
+    _sp_p=$$
+    while [ "$_sp_p" -gt 1 ] 2>/dev/null; do
+        _sp_p=$(sed 's/.*) //' "/proc/$_sp_p/stat" 2>/dev/null | cut -d' ' -f2)
+        [ -n "$_sp_p" ] || break
+        _sp_keep="$_sp_keep$_sp_p "
+    done
+    while read -r _sp_p; do
+        case "$_sp_keep" in *" $_sp_p "*) continue ;; esac
+        if [ -O "/proc/$_sp_p" ]; then echo "$_sp_p"; fi
+    done < "/sys/fs/cgroup$_sp_cg/cgroup.procs"
+    return 0
+}
+
+sg_end_session_processes() {
+    [ -z "${SG_MUTANT_SIGNOUT_LEAVES_PROCESSES:-}" ] && [ "$(id -u)" != 0 ] || return 0
+    _es_pids=$(sg_session_pids)
+    [ -n "$_es_pids" ] || return 0
+    _es_n=$(echo "$_es_pids" | wc -l)
+    sg_log "signing out: ending the $_es_n processes left in the session"
+    # shellcheck disable=SC2086 # one pid per word
+    kill -TERM $_es_pids 2>/dev/null || true
+    _es_w=0
+    while [ "$_es_w" -lt "$(( ${SG_SIGNOUT_GRACE:-2} * 5 ))" ]; do
+        sleep 0.2
+        _es_w=$((_es_w + 1))
+        _es_pids=$(sg_session_pids)
+        [ -n "$_es_pids" ] || return 0
+    done
+    sg_log "signing out: $(echo "$_es_pids" | wc -l) did not end, killed: $(for _es_p in $_es_pids; do tr '\0' ' ' < "/proc/$_es_p/cmdline" 2>/dev/null | cut -c1-60; echo; done | sort -u | tr '\n' ';')"
+    # shellcheck disable=SC2086 # one pid per word
+    kill -KILL $_es_pids 2>/dev/null || true
+}
+
 # Where this user's live session publishes its display (multi-user debt D9).
 # Per user: /run/user/<uid> is the user's own 0700 runtime directory, so a second
 # concurrent session neither overwrites nor reads another's. Where there is none
