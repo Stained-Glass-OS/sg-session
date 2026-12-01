@@ -29,7 +29,7 @@
 # Needs passwordless sudo, losetup, mkfs.btrfs, btrfs-convert, mkfs.ext4; skips
 # (77) without them.
 #
-#   sh test/snapshot-test.sh [--mutant KEEP_ALL|CONVERT_NO_SAVED|CONVERT_KEEP_HOME|ONE_POOL|EXPIRE_NEVER|EXPIRE_EARLY|NO_MERGE]
+#   sh test/snapshot-test.sh [--mutant KEEP_ALL|KEEP_PENDING_UPDATE|CONVERT_NO_SAVED|CONVERT_KEEP_HOME|ONE_POOL|EXPIRE_NEVER|EXPIRE_EARLY|NO_MERGE]
 # shellcheck disable=SC2015,SC2086,SC2317,SC2024,SC2013
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -90,6 +90,8 @@ hook() {
 }
 id_at() { python3 -c "import time; print(time.strftime('%Y%m%d-%H%M%S', time.localtime($1)))"; }
 
+# the update is PackageKit's offline one: its trigger is in the system as the restore point is taken
+sudo -n sh -c "mkdir -p '$S/var/lib/PackageKit'; echo prepared > '$S/var/lib/PackageKit/prepared-update'; ln -s /var/lib/PackageKit/prepared-update '$S/system-update'"
 hook 169 170 > "$T/hook1.out" 2>&1
 ID1=$(id_at $NOW)
 D1="$T/top/@snapshots/$ID1"
@@ -103,6 +105,11 @@ if grep -q "^title Stained Glass OS -- before the update of " "$e" && grep -q "^
     pass "the boot menu: 'Stained Glass OS -- before the update of <date>', starting the restore point's copy"
 else fail "boot entry: $(cat "$e" 2>&1)"; fi
 grep -q "^SNAPSHOT $ID1	.*	auto	yes	Updates: sg-shell" "$T/status" && pass "Settings is told of it (bootable)" || fail "status: $(cat "$T/status")"
+# (upgrade1) started from the boot menu, the copy must not install that update again
+if sudo -n test -L "$D1/snapshot/system-update" && ! sudo -n test -L "$D1/boot/system-update" \
+        && ! sudo -n test -e "$D1/boot/var/lib/PackageKit/prepared-update"; then
+    pass "the restore point's boot copy has no pending offline update (/system-update): it does not install it again"
+else fail "boot copy still has the offline update: $(sudo -n ls -la "$D1/boot/system-update" 2>&1)"; fi
 
 # a second apt run minutes later (PackageKit brings more than the prepared update listed): the same
 # restore point, but going back must keep that run from apt too
@@ -138,6 +145,9 @@ if [ "$DEF" = "$NEWID" ] && [ "$NEWID" != "$ATID" ] && sudo -n ls "$T/top" | gre
         && [ "$(sudo -n cat "$T/top/@/etc/version")" = two ]; then
     pass "going back: the restore point is the new @ and the default subvolume, the old @ kept aside until the next start"
 else fail "rollback: $out; default $DEF new $NEWID"; fi
+if ! sudo -n test -L "$T/top/@/system-update" && ! sudo -n test -e "$T/top/@/var/lib/PackageKit/prepared-update"; then
+    pass "...without the offline update it was taken before: the next start does not install it again (mutant KEEP_PENDING_UPDATE)"
+else fail "the new @ still has /system-update: the update gone back from installs again at the next start"; fi
 [ "$(sudo -n cat "$S/home/alice/letter.txt")" = "my letter, edited" ] && sudo -n test -f "$S/var/lib/stained-glass/prefix/drive_c/Program Files/app.exe" \
     && pass "homes and the Windows programs' prefix are not taken back" || fail "home or prefix changed"
 sudo -n grep -q "Before going back" "$T/top/@snapshots/$(id_at $NOW)/info" 2>/dev/null \

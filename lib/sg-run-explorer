@@ -302,6 +302,15 @@ sg_shell_helpers() {
                 sleep 1
                 continue
             fi
+            # not while the session is ending (sign-out, restart, shut down):
+            # wineboot --end-session asks each helper to close and they do, the
+            # desktop window still there -- started again, they came back under
+            # the sign-out (upgrade1, ledger i1293). Windows starts nothing then.
+            if [ -z "${SG_MUTANT_HELPERS_AT_SIGNOUT:-}" ] &&
+               pgrep -u "$(id -u)" -f 'wineboot\.exe --end-session' >/dev/null 2>&1; then
+                sleep 1
+                continue
+            fi
             # the shell is the desktop window's process (_NET_WM_PID): its
             # window id can be the same after a restart, the X server giving
             # the dead one's ids again

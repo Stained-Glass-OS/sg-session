@@ -27,6 +27,11 @@
 #   -> REBOOT | POWEROFF
 #   -> DRIVERS                            <- DEVICE lines (sg-drivers --list), END
 #   -> LIST                               (older wizards) DISK <path>\t<bytes>\t<model> ... END
+#   -> KEYBOARD <layout>                  the Welcome page's keyboard (an XKB name), for the live system:
+#   <- KEYBOARD OK | KEYBOARD FAILED <text>  its sessions from now on (/etc/default/keyboard, which the
+#        session's compositor reads) and its Windows programs (HKCU Preload at the live account's
+#        sign-in, through oobe.conf and sg-oobe-user), as Windows Setup's choice is used at once.
+#        On the live overlay only: the media's root, which sg-install copies, never changes.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
@@ -74,6 +79,31 @@ operate() {
 }
 
 target="" account="" host="" full="" kbd="" drivers=0
+ETC="${SG_ETC:-/etc}"
+# The layouts Setup offers and their Windows keyboard layout identifiers (as sg-oobed's)
+LAYOUTS="us:00000409 gb:00000809 de:00000407 fr:0000040c es:0000040a it:00000410 pt:00000816
+br:00000416 nl:00000413 be:0000080c ch:00000807 se:0000041d no:00000414 dk:00000406 fi:0000040b
+pl:00000415 cz:00000405 hu:0000040e jp:00000411 ca:00001009 latam:0000080a ie:00001809"
+klid_of() {
+    for _l in $LAYOUTS; do [ "${_l%%:*}" = "$1" ] && { echo "${_l#*:}"; return 0; }; done
+    return 1
+}
+# GitHub #23: Danish chosen on the Welcome page, the live session typed US
+live_keyboard() {
+    _id=$(klid_of "$1") || { say "KEYBOARD FAILED That keyboard layout is not known."; return; }
+    [ -n "${SG_MUTANT_LIVE_KEYBOARD_IGNORED:-}" ] && { say "KEYBOARD OK"; return; }
+    mkdir -p "$ETC/default" "$ETC/stained-glass"
+    if printf 'XKBMODEL="pc105"\nXKBLAYOUT="%s"\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n' "$1" \
+            > "$ETC/default/keyboard.new" && mv "$ETC/default/keyboard.new" "$ETC/default/keyboard" &&
+       printf 'STAMP=%s\nKEYBOARDS=%s\nKEYBOARD_IDS=%s\n' "$(date +%s)" "$1" "$_id" \
+            > "$ETC/stained-glass/oobe.conf.new" && chmod 644 "$ETC/stained-glass/oobe.conf.new" &&
+       mv "$ETC/stained-glass/oobe.conf.new" "$ETC/stained-glass/oobe.conf"; then
+        log "the live system's keyboard: $1"
+        say "KEYBOARD OK"
+    else
+        say "KEYBOARD FAILED The keyboard layout could not be set."
+    fi
+}
 SG_DRIVERS="${SG_DRIVERS:-/usr/bin/sg-drivers}"
 while IFS= read -r line; do
     case "$line" in
@@ -146,6 +176,7 @@ while IFS= read -r line; do
         rm -f "$err"
         unlock
         ;;
+    "KEYBOARD "*) live_keyboard "${line#KEYBOARD }" ;;
     REBOOT) log "restarting"; "$SYSTEMCTL" reboot ;;
     POWEROFF) log "shutting down"; "$SYSTEMCTL" poweroff ;;
     *) say "ERROR unknown request" ;;

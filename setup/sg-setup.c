@@ -14,6 +14,7 @@
  * started with (see sg-installd for the other end):
  *
  *   -> HELLO                  the window is up
+ *   -> KEYBOARD <layout>      the Welcome page's keyboard, for the live system (sg-installd)
  *   -> TRY                    sign in to the live system instead (the bridge)
  *   -> LAYOUT                 <- DISK/PART/FREE lines, END
  *   -> NEW / DELETE / FORMAT  <- OK | FAILED <text>
@@ -873,6 +874,13 @@ static void go_next( void )
         k = SendMessageA( g_kbd, CB_GETCURSEL, 0, 0 );
         if (k >= 0 && k < (LRESULT)(sizeof(g_layouts) / sizeof(g_layouts[0])))
             snprintf( g_kbd_code, sizeof(g_kbd_code), "%s", g_layouts[k].code );
+        /* The keyboard is in use from here on, as Windows Setup's is: "Try" signs
+         * in to the live system with it, which stayed on the US layout (GitHub #23:
+         * Danish chosen, US typed). sg-installd makes it the live system's. */
+        log_line( "sg-setup: keyboard %s", g_kbd_code );
+#ifndef SG_MUTANT_LIVE_KEYBOARD_NOT_SENT
+        if (!g_windowed) send_line( "KEYBOARD %s", g_kbd_code );
+#endif
         set_page( P_START );
         break;
     case P_START: set_page( P_LICENSE ); break;

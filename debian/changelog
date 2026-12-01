@@ -1,3 +1,27 @@
+sg-session (0.1.0-319) unstable; urgency=medium
+
+  * upgrade1 (GitHub #23, ledger i1294): the keyboard chosen on Setup's
+    Welcome page is the live system's, as Windows Setup's choice is used at
+    once. Setup sends KEYBOARD <layout> when leaving the page; sg-installd
+    (live boot only) writes the live overlay's /etc/default/keyboard (the
+    "Try" session's compositor) and oobe.conf (the live account's Preload
+    through sg-oobe-user). "Try" used to start the live session on the US
+    layout whatever was chosen. Gate setup-e2e (Danish chosen, Try: keyboard
+    file dk, Preload 00000406); mutants SG_MUTANT_LIVE_KEYBOARD_NOT_SENT,
+    SG_MUTANT_LIVE_KEYBOARD_IGNORED.
+  * upgrade1 (ledger i1293): the shell's helpers are not started again while
+    the session ends (wineboot --end-session running): they came back under
+    the sign-out after answering WM_ENDSESSION.
+  * upgrade1 (ledger i1297): going back to a restore point no longer
+    installs the update it was taken before again. A restore point taken by
+    the offline update's ExecStartPre held its trigger (/system-update):
+    the first start after going back ran PackageKit's offline update and put
+    the new kernel, GRUB, os-prober and AppArmor back; a restore point started
+    from the boot menu would install it into its copy. The trigger (and
+    PackageKit's prepared-update) is removed from each restore point's boot
+    copy and from the new @. Gate snapshot-test; mutant KEEP_PENDING_UPDATE.
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 21:19:58 -0800
+
 sg-session (0.1.0-318) unstable; urgency=medium
 
   * access1 (ledger i0954): the keyboard's accessibility features reach the

@@ -26,7 +26,11 @@
 #     command line
 #   - progress is shown, then "Restart now" asks for a restart
 #   - "Try Stained Glass OS" closes Setup and leaves the answer for the
-#     login screen
+#     login screen; the Welcome page's keyboard (Danish) is then the live
+#     system's: /etc/default/keyboard (the session's compositor) and the live
+#     account's HKCU Preload (sg-oobe-user) -- GitHub #23, mutants
+#     SG_MUTANT_LIVE_KEYBOARD_NOT_SENT (sg-setup.c), SG_MUTANT_LIVE_KEYBOARD_IGNORED
+#     (sg-installd)
 #   - the installation type page names what the drivers survey found: on a
 #     Surface (fake DMI, the real sg-drivers) its touch screen and pen,
 #     installed as an update after installation; on a ThinkPad nothing new
@@ -50,6 +54,7 @@ export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
 cleanup() {
     [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null
     wineserver -k 2>/dev/null
+    command -v sg_kill_prefix >/dev/null 2>&1 && sg_kill_prefix "$WINEPREFIX"
     rm -rf "$T"
 }
 trap cleanup EXIT INT TERM
@@ -129,7 +134,9 @@ chmod +x "$T/sg-install" "$T/systemctl"
 
 # sg-installd behind a socket, one instance per connection, as systemd would.
 SOCK="$T/installd.sock"
-SG_T=$T SG_HERE=$HERE SG_INSTALL="$T/sg-install" SG_DRIVERS="$T/sg-drivers" SG_SYSTEMCTL="$T/systemctl" SG_INSTALLD_TEST=1 SG_INSTALLD_LOCK="$T/lock" \
+mkdir -p "$T/etc/default"
+printf 'XKBMODEL="pc105"\nXKBLAYOUT="us"\nXKBVARIANT=""\nXKBOPTIONS=""\n' > "$T/etc/default/keyboard"
+SG_ETC="$T/etc" SG_T=$T SG_HERE=$HERE SG_INSTALL="$T/sg-install" SG_DRIVERS="$T/sg-drivers" SG_SYSTEMCTL="$T/systemctl" SG_INSTALLD_TEST=1 SG_INSTALLD_LOCK="$T/lock" \
 python3 - "$SOCK" "$HERE/setup/sg-installd" 2>"$T/installd.log" <<'EOS' &
 import os, socket, subprocess, sys
 s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(4)
@@ -229,11 +236,16 @@ mv "$T/bridge.log" "$T/bridge-install.log"
 SG_SETUP_RESULT="$T/result" SG_INSTALLD_SOCK="$SOCK" "$BRIDGE" "wine $EXE" 2>"$T/bridge.log" &
 B=$!
 page welcome
-k Return; page start
+k shift+Tab                      # the keyboard list: Danish (the 14th)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do xdotool key Down; sleep 0.1; done
+sleep 0.5; shot try-danish
+k Tab; k Return; page start
 k Tab; sleep 0.5; shot try
 k Return                         # Try Stained Glass OS without installing it
 w=0; while kill -0 $B 2>/dev/null && [ "$w" -lt 60 ]; do sleep 0.5; w=$((w + 1)); done
 kill -0 $B 2>/dev/null && { echo "the wizard did not close for Try"; kill $B; }
+cp "$T/etc/default/keyboard" "$T/try-keyboard" 2>/dev/null
+cp "$T/etc/stained-glass/oobe.conf" "$T/try-oobe.conf" 2>/dev/null
 # Dark app mode (a live session whose user chose it): the page is dark too,
 # not white under dark controls (QA B34).
 wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' /v AppsUseLightTheme /t REG_DWORD /d 0 /f >/dev/null 2>&1
@@ -344,6 +356,14 @@ else
 fi
 if [ "$(cat "$T/result" 2>/dev/null)" = try ]; then pass "'Try Stained Glass OS' closes Setup and asks for the live session"
 else fail "Try: '$(cat "$T/result" 2>/dev/null)'"; fi
+if grep -qx 'XKBLAYOUT="dk"' "$T/try-keyboard" 2>/dev/null; then
+    pass "the Welcome page's keyboard (Danish) is the live system's (/etc/default/keyboard: the session's compositor)"
+else fail "live keyboard file: $(tr '\n' ' ' < "$T/try-keyboard" 2>/dev/null); wizard: $(grep 'keyboard' "$T/bridge-try.log" | tr '\n' ' ')"; fi
+# the live account's Windows programs: sg-oobe-user at its sign-in, from oobe.conf
+SG_OOBE_CONF="$T/try-oobe.conf" SG_LIB="$HERE/lib" SG_PREFIX="$WINEPREFIX" SG_WINE_DIR=/nonexistent XDG_RUNTIME_DIR="$T" sh "$HERE/lib/sg-oobe-user" >/dev/null 2>&1
+pre=$(wine reg query 'HKCU\Keyboard Layout\Preload' /v 1 2>/dev/null | tr -d '\r' | awk '$1 == "1" { print $3 }')
+if [ "$pre" = 00000406 ]; then pass "...and the live account's Windows programs' (HKCU Preload 1 = 00000406, Danish)"
+else fail "live account's Preload 1: '$pre' (oobe.conf: $(tr '\n' ' ' < "$T/try-oobe.conf" 2>/dev/null))"; fi
 if grep -q 'sg-setup: drivers NVIDIA graphics (the manufacturer.s driver), Microsoft Surface Pro 7 touch screen and pen (installed as an update after installation)$' "$T/bridge-install.log"; then
     pass "the installation type page shows what the drivers survey found, a Surface's touch screen and pen too"
 else fail "drivers survey: $(grep 'sg-setup: drivers' "$T/bridge-install.log")"; fi

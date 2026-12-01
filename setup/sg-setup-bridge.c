@@ -79,7 +79,7 @@ struct buf { char data[LINE_MAX_LEN]; size_t len; };
 static int allowed( const char *line )
 {
     static const char *const ok[] = { "LIST", "LAYOUT", "DRIVERS", "NEW ", "DELETE ", "FORMAT ", "INSTALL ",
-                                      "PASSWORD ", "REBOOT", "POWEROFF", NULL };
+                                      "PASSWORD ", "REBOOT", "POWEROFF", "KEYBOARD ", NULL };
     static const char *const ok_oobe[] = { "STATE", "NETWORKS", "CONNECT ", "KEY", "KEY ", "ACCOUNT ",
                                            "PASSWORD ", "FINISH ", NULL };
     const char *const *list = oobe ? ok_oobe : ok;
