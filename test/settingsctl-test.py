@@ -387,6 +387,10 @@ check("display layout: one wlr-randr call places all three, the top-left at 0,0"
       (lines, cl))
 check("display layout: the main display stays the main display (DP-1, at 0,0 before, now right of HDMI-A-1)",
       "xrandr --output DP-1 --primary" in cl, cl)
+check("display layout: the main display is set before the displays move (no moment with another one main)",
+      "xrandr --output DP-1 --primary" in cl and any(x.startswith("wlr-randr --output") for x in cl)
+      and cl.index("xrandr --output DP-1 --primary") < min(i for i, x in enumerate(cl) if x.startswith("wlr-randr --output")),
+      cl)
 code, lines = ctl("display", "primary", "DP-2", env=XENV)
 check("display primary: the X server's primary output (Wine's main display)",
       code == 0 and "xrandr --output DP-2 --primary" in calls(), lines)

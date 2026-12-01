@@ -1,3 +1,16 @@
+sg-session (0.1.0-322) unstable; urgency=medium
+
+  * multimon3 (ledger i1331, GitHub #17): sg-settingsctl display layout tells
+    the X server the main display before it moves the displays, not only
+    after. With no primary output yet (a fresh session) the move made
+    whichever display then sat at 0,0 the main one for a moment: a second
+    display change, and Windows programs' windows placed again for each,
+    racing each other. Goes with wine-sg 8610 (windows stay on their
+    monitor). settingsctl-test.py: new check "the main display is set before
+    the displays move"; mutant SG_MUTANT_PRIMARY_AFTER_MOVE fails it.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 04:50:00 -0800
+
 sg-session (0.1.0-321) unstable; urgency=medium
 
   * multimon3 (ledger i1292): signing out ends every process of the session,

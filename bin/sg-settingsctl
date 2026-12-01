@@ -854,6 +854,16 @@ def display_layout(args):
     # is at 0,0 -- moving a display to the left of it made that one the main
     # display, the taskbar and the windows went with it
     prim = primary_output(outs)
+    # ...and is told so before the displays move, not only after: with no
+    # primary output yet (a fresh session), the move made whichever display
+    # then sat at 0,0 the main one for a moment -- a second display change,
+    # and the windows placed again for each (GitHub #17, i1331)
+    if prim and os.environ.get("DISPLAY") and not os.environ.get("SG_MUTANT_LAYOUT_MOVES_MAIN") \
+            and not os.environ.get("SG_MUTANT_PRIMARY_AFTER_MOVE"):
+        try:
+            set_primary(prim)
+        except Fail:
+            pass
     argv = ["wlr-randr"]
     for name, (x, y) in places.items():
         argv += ["--output", name, "--pos", "%d,%d" % (x, y)]
