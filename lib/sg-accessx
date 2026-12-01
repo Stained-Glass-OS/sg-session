@@ -2,21 +2,52 @@
 # The keyboard's accessibility shortcuts (sg-compositor's SG_ACCESSX_COMMAND,
 # accessx.c): Shift five times "sticky", the right Shift held 8 s "filter",
 # Num Lock held 5 s "toggle", Left Alt+Left Shift+Num Lock "mouse"; Toggle
-# Keys' tones "tone-high" / "tone-low". Settings answers, as Windows'
+# Keys' tones "tone-high" / "tone-low"; Sticky Keys' sounds "sticky-latch" /
+# "sticky-lock" / "sticky-off" and "sticky-twokeys" (two keys pressed at once:
+# Sticky Keys off, SKF_TWOKEYSOFF). Settings answers, as Windows'
 # sethc.exe: it asks "Do you want to turn on Sticky Keys?" (or turns the
 # feature off when it is on) and tells the compositor the answer through
 # input.conf. Started in the session's Windows side (its display and prefix).
-#   sg-accessx sticky|filter|toggle|mouse|tone-high|tone-low
+#   sg-accessx sticky|filter|toggle|mouse|tone-high|tone-low|sticky-latch|sticky-lock|sticky-off|sticky-twokeys
 SG_LIB="${SG_LIB:-/usr/lib/stained-glass}"
 # shellcheck source=lib/sg-common.sh
 . "$SG_LIB/sg-common.sh"
-case "${1:-}" in sticky|filter|toggle|mouse|tone-high|tone-low) ;; *) echo "usage: sg-accessx FEATURE" >&2; exit 2 ;; esac
+case "${1:-}" in sticky|filter|toggle|mouse|tone-high|tone-low|sticky-latch|sticky-lock|sticky-off|sticky-twokeys) ;; *) echo "usage: sg-accessx FEATURE" >&2; exit 2 ;; esac
 _env=$(sg_session_env)
 [ -r "$_env" ] || exit 0
 set -a
 # shellcheck disable=SC1090
 . "$_env"
 set +a
+# The tones are played here, at once (a Windows program started for each one
+# lagged behind a Shift pressed in a sentence): the same as Settings' (its
+# access.c tone()), made once into $XDG_RUNTIME_DIR/sg-accessx/, played by
+# PipeWire's pw-play (paplay as a fallback; without either, Settings plays them).
+_tone() { # NAME HZ MS
+    _d="${XDG_RUNTIME_DIR:-/tmp}/sg-accessx"; _f="$_d/$1.wav"
+    _play=$(command -v pw-play || command -v paplay) || return 1
+    if [ ! -s "$_f" ]; then
+        [ -d "$_d" ] || mkdir -m 700 "$_d" 2>/dev/null || return 1
+        python3 -I - "$_f.new" "$2" "$3" <<'PYEOF' || return 1
+import math, struct, sys, wave
+path, hz, ms = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rate = 22050; n = rate * ms // 1000
+w = wave.open(path, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+w.writeframes(b"".join(struct.pack("<h", int(9000 * min(1, i / 200, (n - i) / 200) * math.sin(2 * math.pi * hz * i / rate)))
+                       for i in range(n)))
+w.close()
+PYEOF
+        mv "$_f.new" "$_f" || return 1
+    fi
+    exec "$_play" "$_f" </dev/null >/dev/null 2>&1
+}
+case "$1" in
+    tone-high) _tone tone-high 1200 120 ;;
+    tone-low) _tone tone-low 500 120 ;;
+    sticky-latch) _tone sticky-latch 700 60 ;;
+    sticky-lock) _tone sticky-lock 1100 80 ;;
+    sticky-off) _tone sticky-off 400 80 ;;
+esac
 _wine="${SG_WINE_DIR:-/opt/wine-sg}/bin/wine"
 _settings="${SG_ACCESSX_SETTINGS:-/usr/libexec/stained-glass/shell/sg-settings64.exe}"
 [ -x "$_wine" ] && [ -f "$_settings" ] || exit 0

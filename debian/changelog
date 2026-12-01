@@ -1,3 +1,17 @@
+sg-session (0.1.0-320) unstable; urgency=medium
+
+  * access2 (ledger i1275, i1277): sg-accessx passes Sticky Keys' sounds
+    (sticky-latch, sticky-lock, sticky-off) and "two keys at once"
+    (sticky-twokeys) from the compositor to Settings; the tones (these and
+    Toggle Keys') are played at once with pw-play (made once into
+    $XDG_RUNTIME_DIR/sg-accessx/; Settings plays them when no player is
+    there) -- starting a Windows program for each lagged behind the keys.
+    Recommends orca: the screen reader for Linux programs (Narrator starts
+    and ends it); it brings at-spi2-core, without which GTK programs expose
+    nothing to a screen reader.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 22:36:16 -0800
+
 sg-session (0.1.0-319) unstable; urgency=medium
 
   * upgrade1 (GitHub #23, ledger i1294): the keyboard chosen on Setup's
