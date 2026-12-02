@@ -375,6 +375,7 @@ lint:
 	@! sh test/apt-sources-test.sh --mutant-problems >/dev/null 2>&1
 	@! sh test/apt-sources-test.sh --mutant-keyless >/dev/null 2>&1
 	@sh test/prefix-current-test.sh
+	@! sh test/prefix-current-test.sh --mutant >/dev/null
 	@sh test/fluidsynth-off-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 	@! sh test/fluidsynth-off-test.sh --mutant >/dev/null 2>&1
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' bin/sg-snapshot
@@ -422,6 +423,8 @@ lint:
 	@! sh test/clamd-conf-test.sh --mutant >/dev/null
 	@python3 test/defender-exec-test.py >/dev/null || python3 test/defender-exec-test.py
 	@for m in $$(python3 test/defender-exec-test.py --list-mutants); do ! python3 test/defender-exec-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-exec mutant $$m survived"; exit 1; }; done
+	@python3 test/defender-idle-test.py >/dev/null || python3 test/defender-idle-test.py
+	@for m in $$(python3 test/defender-idle-test.py --list-mutants); do ! python3 test/defender-idle-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-idle mutant $$m survived"; exit 1; }; done
 	@sh test/defender-root-test.sh || [ $$? -eq 77 ]
 	@for m in ROOT_OPENS SCAN_AS_ROOT; do sh test/defender-root-test.sh --mutant $$m >/dev/null 2>&1; rc=$$?; [ $$rc -ne 0 ] || { echo "defender-root mutant $$m survived"; exit 1; }; done
 	@sh test/clamav-dirs-test.sh

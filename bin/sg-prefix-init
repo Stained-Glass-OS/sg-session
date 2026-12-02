@@ -214,7 +214,19 @@ if [ -e "$STAMP" ]; then
     else
         sg_log "Wine was updated: updating the prefix"
         rm -f "$SG_STATE/program-files-protected-1"   # what the update made, protected again
-        sg_wine_unattended wine cmd /c exit >/dev/null 2>&1 || true
+        if sg_machine_wineserver_up && [ -z "${SG_MUTANT_PREFIX_UPDATE_AT_BOOT:-}" ]; then
+            # an upgrade with the machine's server running (wine-sg's postinst
+            # runs this again): Wine updates a stale prefix only for a server's
+            # first process, so a program started here changed nothing and
+            # wine.inf's changes waited for the next boot. Windows applies an
+            # update's registry changes as it installs: wineboot -u does, in
+            # the running server, as the SYSTEM account.
+            sg_wine_unattended wine wineboot -u >/dev/null 2>&1 || true
+            if prefix_current; then sg_log "prefix updated"
+            else sg_log "WARNING: the prefix update did not finish; the next boot does it"; fi
+        else
+            sg_wine_unattended wine cmd /c exit >/dev/null 2>&1 || true
+        fi
         # Bounded: auto-start services never exit, so an unbounded wait would
         # hang boot on a machine that has any.
         sg_wineserver_wait 120

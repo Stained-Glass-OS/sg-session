@@ -1,3 +1,32 @@
+sg-session (0.1.0-324) unstable; urgency=medium
+
+  * SG Defender gives clamd's memory back (GitHub #10, ledger i1385): clamd's
+    definitions (about 1 GB resident) are unloaded once nothing has been
+    scanned for 15 minutes (clamav-daemon.service stopped; its socket stays
+    with systemd and the next scan's connection loads it again, 8-12 s).
+    Known programs start with clamd unloaded, from the kept verdicts, and
+    without loading it to ask its version; a new infected one still waits
+    for the load and is blocked. Not unloaded while a scan runs or is queued.
+    /etc/stained-glass/defender.conf unload_minutes=N (0: keep it loaded).
+    QA VM (4 GB, next46): used memory 3290 -> 2366 MB once unloaded (clamd
+    RSS 979 MB); Brave's start 2.2 s warm, 15 s when it had to load clamd; a
+    test-signature PE started while unloaded: loaded, blocked, quarantined,
+    notice shown (8.9 s). Test test/defender-idle-test.py (the stand-in clamd
+    plays socket activation) + mutants NEVER_UNLOADED, VERSION_LOADS,
+    UNLOADED_WHILE_SCANNING, CONF_IGNORED; fails on 0.1.0-323.
+  * sg-prefix-init: a Wine upgrade with the machine's wineserver running
+    (wine-sg's postinst runs it again) updates the prefix at once with
+    wineboot -u in that server, as Windows applies an update's registry
+    changes when it installs (ledger i1361). It ran "wine cmd /c exit",
+    which updates a stale prefix only for a server's first process: the log
+    said "updating the prefix" and wine.inf's changes waited for the next
+    boot. At boot (no server yet) it is as before. QA VM: a wine.inf value
+    added, sg-prefix-init restarted under the running server: 0.1.0-323
+    leaves it out (stamp unchanged), this one writes it (10 s), sessions
+    keep running. test/prefix-current-test.sh + its --mutant.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 16:31:17 -0800
+
 sg-session (0.1.0-323) unstable; urgency=medium
 
   * Updates: Install now and the whole update history (GitHub #25, David

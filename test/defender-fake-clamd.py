@@ -5,10 +5,14 @@
 #   defender-fake-clamd.py SOCKET LOG
 #   FAKE_CLAMD_DB=FILE      the definitions' version is that file's text (a test changes it)
 #   FAKE_CLAMD_DELAY=SECS   each scan takes this long (a stuck scan); FAKE_CLAMD_DELAY_FILE: from a file
+#   FAKE_CLAMD_EVENTS=FILE  as systemd's socket activation of an unloaded clamd: SIGUSR1 unloads it
+#                           ("UNLOAD" logged there), the next connection loads it ("LOAD", taking
+#                           FAKE_CLAMD_LOAD seconds) before it is answered; and "VERSION" each time asked it
 # Each scan is logged: "<readlink of the descriptor> <size>".
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import array
 import os
+import signal
 import socket
 import sys
 import threading
@@ -26,7 +30,32 @@ def db():
         return "1"
 
 
+EVENTS = os.environ.get("FAKE_CLAMD_EVENTS")
+loaded = [True]
+load_lock = threading.Lock()
+
+
+def event(what):
+    if EVENTS:
+        with open(EVENTS, "a") as f:
+            f.write(what + "\n")
+
+
+def unload(sig, frame):
+    loaded[0] = False
+    event("UNLOAD")
+
+
+if EVENTS:
+    signal.signal(signal.SIGUSR1, unload)
+
+
 def serve(c):
+    with load_lock:      # an unloaded clamd: loaded before the connection is answered
+        if not loaded[0]:
+            time.sleep(float(os.environ.get("FAKE_CLAMD_LOAD", "1")))
+            loaded[0] = True
+            event("LOAD")
     try:
         msg, anc, _, _ = c.recvmsg(1024, socket.CMSG_SPACE(4))
         fds = []
@@ -51,6 +80,7 @@ def serve(c):
         if cmd == b"PING":
             out = b"PONG"
         elif cmd == b"VERSION":
+            event("VERSION")
             out = ("ClamAV 1.4.3/%s/test" % db()).encode()
         elif cmd == b"FILDES" and fds:
             fd = fds[0]

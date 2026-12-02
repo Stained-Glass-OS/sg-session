@@ -14,6 +14,8 @@ mkdir -p "$T/wine/bin" "$T/wine/share/wine" "$T/empty"
 for b in wine wineserver; do
     printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexit 0\n' "$b" "$T" > "$T/wine/bin/$b"; chmod +x "$T/wine/bin/$b"
 done
+# at boot: no machine's wineserver running (whatever the host runs)
+printf '#!/bin/sh\nexit 3\n' > "$T/wine/bin/systemctl"; chmod +x "$T/wine/bin/systemctl"
 : > "$T/wine/share/wine/wine.inf"; touch -d @1790725500 "$T/wine/share/wine/wine.inf"
 W="$T/root/prefix/drive_c/windows"
 mkdir -p "$W/system32" "$W/syswow64"

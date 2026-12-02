@@ -40,11 +40,20 @@
 #    if it is still the file that was scanned.
 #  * Results go to the caller's own history; nothing names a file the caller
 #    could not open.
+# Memory (issue #10): clamd holds about 1 GB of definitions while loaded.
+# It is unloaded (clamav-daemon.service stopped) once nothing has been
+# scanned for unload_minutes, and comes back by itself: its socket stays
+# with systemd (clamav-daemon.socket), and the next scan's connection starts
+# it and waits for it (8-12 s). What is already known -- a program started
+# before, unchanged -- is answered from the verdicts kept here, with clamd
+# unloaded; asking only its version would load it, so that is not asked then.
 # If this service is down, or SG Defender is off, programs run (as on
 # Windows with Defender off); wine-sg's wait is capped so a stuck scan never
 # hangs a start.
 #
-#   /etc/stained-glass/defender.conf        enabled=1|0 (sg-admind's defender on|off)
+#   /etc/stained-glass/defender.conf        enabled=1|0 (sg-admind's defender on|off);
+#                                           unload_minutes=N: clamd's definitions unloaded after
+#                                           N minutes unused (default 15; 0 keeps them loaded)
 #   /etc/stained-glass/defender-exclusions  folders and files not scanned (sg-admind's
 #                                           defender-exclude), one absolute path a line
 #   /run/stained-glass/defender/socket      the requests (wine-sg, sg-defender-scan)
@@ -100,6 +109,8 @@ SCHEDULE = float(ENV("SG_DEFENDER_SCHEDULE_HOURS", "24")) * 3600   # the schedul
 SCAN_TIMEOUT = float(ENV("SG_DEFENDER_SCAN_TIMEOUT", "120"))
 ENGINE_CHECK = float(ENV("SG_DEFENDER_ENGINE_CHECK", "60"))     # new definitions noticed within this
 REALTIME_OFF_MAX = 4 * 3600         # Windows turns real-time protection back on by itself
+IDLE_UNLOAD = float(ENV("SG_DEFENDER_IDLE_MINUTES", "15")) * 60    # clamd unloaded after this long unused (0: never)
+CLAMD_STOP = ENV("SG_DEFENDER_CLAMD_STOP")    # test: the command that unloads its own clamd
 MAX_SCAN_SIZE = 256 << 20           # clamd's own limits (MaxFileSize, MaxScanSize) stop well before
 QUARANTINE_MAX_FILE = 512 << 20
 QUARANTINE_MAX_PER_UID = 200
@@ -236,6 +247,16 @@ def readable_regular(fd):
 # -- the engine: clamd, asked over its socket with the descriptor ------------
 
 def clamd(command, fd=None, timeout=30):
+    if command != b"VERSION":
+        engine_use(1)
+    try:
+        return clamd_ask(command, fd, timeout)
+    finally:
+        if command != b"VERSION":
+            engine_use(-1)
+
+
+def clamd_ask(command, fd=None, timeout=30):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC)
     try:
         s.settimeout(timeout)
@@ -254,12 +275,74 @@ def clamd(command, fd=None, timeout=30):
         s.close()
 
 
-engine = {"version": "", "db": "", "checked": 0.0}
+engine = {"version": "", "db": "", "checked": 0.0, "unloaded": False, "last_use": time.monotonic(), "inflight": 0}
+engine_lock = threading.Lock()
+
+
+def engine_use(n):
+    """a scan starts (1) or ends (-1): clamd is in use, and loaded again by
+    it if it was unloaded (its socket starts it)"""
+    with engine_lock:
+        engine["inflight"] += n
+        engine["last_use"] = time.monotonic()
+        if n > 0 and engine["unloaded"]:
+            engine["unloaded"] = False
+            log("clamd loading its definitions again for a scan")
+
+
+def unload_minutes():
+    try:
+        with open(CONF) as f:
+            for line in f:
+                k, _, v = line.strip().replace(" ", "").partition("=")
+                if k == "unload_minutes":
+                    return float(v) * 60
+    except (OSError, ValueError):
+        pass
+    return IDLE_UNLOAD
+
+
+def clamd_rss():
+    """clamd's resident memory in MB, for the log (0: not running)"""
+    for pid in os.listdir("/proc"):
+        try:
+            if pid.isdigit() and open("/proc/%s/comm" % pid).read().strip() == "clamd":
+                for line in open("/proc/%s/status" % pid):
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) // 1024
+        except (OSError, ValueError):
+            pass
+    return 0
+
+
+def idler():
+    """clamd unloaded after a while unused: its definitions hold about 1 GB
+    (issue #10). Not while a scan runs or one is queued."""
+    while True:
+        idle = unload_minutes()
+        time.sleep(max(0.2, min(30.0, idle / 4 if idle > 0 else 30.0)))
+        if idle <= 0 or not enabled():
+            continue
+        with rescans_cv:
+            queued = bool(rescans)
+        with engine_lock:
+            if engine["unloaded"] or engine["inflight"] or queued or jobs or \
+                    time.monotonic() - engine["last_use"] < idle:
+                continue
+            engine["unloaded"] = True
+        rss = clamd_rss()
+        if CLAMD_STOP:
+            subprocess.run(CLAMD_STOP, shell=True, check=False)
+        elif not TESTING and CLAMD == "/run/clamav/clamd.ctl":
+            subprocess.run(["systemctl", "stop", "clamav-daemon.service"], capture_output=True, check=False)
+        log("clamd unloaded after %d minutes unused (%d MB back); its next scan loads it again" % (idle // 60, rss))
 
 
 def engine_version(force=False):
     """ClamAV's engine and definitions: "ClamAV 1.4.3/27780/Fri Oct  3 08:24:01 2026" """
     if not force and time.monotonic() - engine["checked"] < ENGINE_CHECK and engine["version"]:
+        return engine["version"]
+    if engine["unloaded"] and engine["version"]:     # asking would load it: the definitions it had
         return engine["version"]
     try:
         v = clamd(b"VERSION", timeout=10)
@@ -325,6 +408,8 @@ def start_clamd():
     Said once while it stays down, not every 30 s (qa4 2026-10-22)."""
     global clamd_asked
     if TESTING or CLAMD != "/run/clamav/clamd.ctl":     # a test's own clamd: nothing of the machine's
+        return
+    if engine["unloaded"]:      # unloaded while unused: its socket starts it for the next scan
         return
     if subprocess.run(["systemctl", "is-active", "-q", "clamav-daemon.service"], check=False).returncode == 0:
         clamd_asked = False
@@ -1430,7 +1515,7 @@ def main():
     status.update({"scanned": 0, "found": 0, "blocked": 0, "since": now_iso()})
     engine_version(force=True)
     status_write()
-    for fn in (serve, scheduler, rescanner):
+    for fn in (serve, scheduler, rescanner, idler):
         threading.Thread(target=fn, daemon=True).start()
     log("real-time protection: on execute (%s), and Downloads, Desktop and Applications%s"
         % (SOCKET, "" if enabled() else " (turned off)"))
