@@ -369,6 +369,8 @@ lint:
 	@sh test/shell-supervisor-test.sh
 	@sh test/desktop-follow-test.sh
 	@sh test/update-prepare-test.sh
+	@sh test/upgrade-units-test.sh
+	@! sh test/upgrade-units-test.sh --mutant >/dev/null
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/sg-apt-sources
 	@sh test/apt-sources-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 	@! sh test/apt-sources-test.sh --mutant >/dev/null 2>&1

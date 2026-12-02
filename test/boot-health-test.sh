@@ -99,7 +99,7 @@ if grep -q '^Before=sysinit.target$' "$U/sg-boot-health.service" && grep -q '^Ex
         && grep -q '^WantedBy=sysinit.target$' "$U/sg-boot-health.service"; then
     pass "sg-boot-health.service: early (before sysinit.target), not on a live boot"
 else fail "sg-boot-health.service"; fi
-grep -q '	dh_installsystemd --no-start sg-boot-health.service$' "$HERE/debian/rules" && grep -q '	dh_installsystemd --no-start sg-boot-ok.service$' "$HERE/debian/rules" \
+grep -q '	dh_installsystemd --no-start .*sg-boot-health.service$' "$HERE/debian/rules" && grep -q '	dh_installsystemd --no-start .*sg-boot-ok.service$' "$HERE/debian/rules" \
     && grep -q 'bin/sg-boot-health' "$HERE/Makefile" && grep -q 'systemd/sg-boot-health.service' "$HERE/Makefile" \
     && pass "packaged: installed and enabled by the package (reaches installed machines by apt upgrade)" || fail "packaging"
 

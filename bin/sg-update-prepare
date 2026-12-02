@@ -173,6 +173,15 @@ log "refreshing package lists"
 # other update: its old list stays, the rest refresh -- and Settings > Updates
 # says which one and why ($STATE/problems: HOST<TAB>reason).
 _upd=$(apt-get update -q -o DPkg::Lock::Timeout=120 2>&1) || log "not every package list could be refreshed; going on with the lists here"
+# When updates were last looked for, for Settings > Updates' "Last checked": the timer's own
+# stamp is not touched when Settings' "Check for updates" starts this service directly, so the
+# page showed the last daily run (i1295). Kept across restarts (not under $STATE, a tmpfs); a
+# source that could not be reached is reported beside it ($STATE/problems), as Windows Update
+# says "Last checked" with the error.
+LASTCHECK=${SG_UPDATE_LASTCHECK:-/var/lib/sg-update/last-check}
+if [ "${SG_MUTANT:-}" != NO_LASTCHECK ]; then
+    if ! { mkdir -p "${LASTCHECK%/*}" && : > "$LASTCHECK"; }; then log "could not record the time of this check"; fi
+fi
 if [ -x "$APTSRC" ]; then
     printf '%s\n' "$_upd" | "$APTSRC" problems 2>/dev/null | publish problems || true
     [ ! -s "$STATE/problems" ] || sed 's/^/[sg-update] cannot use /; s/\t/: /' "$STATE/problems"

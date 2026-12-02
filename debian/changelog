@@ -1,3 +1,19 @@
+sg-session (0.1.0-325) unstable; urgency=medium
+
+  * Install now no longer stops itself (ledger i1295): an update that upgrades
+    sg-session from inside sg-update-install.service had the package's own
+    preinst stop that very service half way (as sg-undo-update's did on
+    2026-10-08). Every one-shot job the package never starts is now
+    --no-stop-on-upgrade --no-restart-after-upgrade, which also ends the
+    upgrade's "Failed to stop ...: Unit ... not loaded" lines for units an
+    older system lacks. test/upgrade-units-test.sh (+ --mutant) in lint.
+  * Settings > Updates' "Last checked" follows a check by hand (i1295):
+    sg-update-prepare records each check in /var/lib/sg-update/last-check;
+    the timer's own stamp never moved when Settings started the service.
+    update-prepare-test: + check, mutant NO_LASTCHECK.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 20:55:59 -0800
+
 sg-session (0.1.0-324) unstable; urgency=medium
 
   * SG Defender gives clamd's memory back (GitHub #10, ledger i1385): clamd's

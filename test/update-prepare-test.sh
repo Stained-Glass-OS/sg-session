@@ -32,7 +32,7 @@ cat "$SG_TEST_METERED" 2>/dev/null || echo "u 4"
 W
 chmod +x "$T/bin/apt-get" "$T/bin/pkcon" "$T/bin/busctl"
 export SG_TEST_METERED="$T/metered"
-export SG_APT_SOURCES_TOOL=/nonexistent PATH="$T/bin:$PATH" SG_UPDATE_STATE="$T/state" SG_APT_ARCHIVES="$T/archives" SG_SYSTEM_UPDATE="$T/system-update"
+export SG_APT_SOURCES_TOOL=/nonexistent PATH="$T/bin:$PATH" SG_UPDATE_STATE="$T/state" SG_APT_ARCHIVES="$T/archives" SG_SYSTEM_UPDATE="$T/system-update" SG_UPDATE_LASTCHECK="$T/lastcheck/last-check"
 sh "$HERE/bin/sg-update-prepare" >/dev/null 2>&1 & P=$!
 sleep 1.8
 MID=$(cat "$T/state/progress" 2>/dev/null); MIDSTATE=$(cat "$T/state/state" 2>/dev/null)
@@ -45,6 +45,20 @@ END=$(cat "$T/state/progress"); ENDSTATE=$(cat "$T/state/state")
 if [ "$ENDSTATE" = ready ] && printf '%s\n' "$END" | grep -qx 'beta_2%3a1.0_all.deb 5000 5000'; then
     echo "PASS  when done: every file whole, ready for a restart"
 else echo "FAIL  when done: state '$ENDSTATE', progress '$END'"; RC=1; fi
+
+# Settings > Updates' "Last checked" (i1295): every check records its time where the page reads it,
+# a check Settings started by hand included (the timer's own stamp is only touched by the timer)
+for mutant in "" NO_LASTCHECK; do
+    rm -rf "$T/lastcheck" "$T/state" "$T/system-update"; mkdir -p "$T/state"
+    SG_MUTANT="$mutant" sh "$HERE/bin/sg-update-prepare" >/dev/null 2>&1
+    ok=0; [ -f "$T/lastcheck/last-check" ] && ok=1
+    if [ -z "$mutant" ]; then
+        [ $ok = 1 ] && echo "PASS  a check records its time for Settings' Last checked" \
+            || { echo "FAIL  no last-check stamp after a check"; RC=1; }
+    else
+        [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
+    fi
+done
 
 # A metered network (vpn2): the updates are looked for (the plan) but not downloaded, as
 # Windows Update waits; Settings' Download (--even-metered) downloads anyway
