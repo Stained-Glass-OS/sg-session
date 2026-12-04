@@ -524,6 +524,7 @@ lint:
 	@for m in NO_PRUNE NO_CHECK NO_BOOTED; do ! SG_BS_MUTANT=$$m sh test/boot-space-test.sh >/dev/null 2>&1 || { echo "boot-space-test: mutant $$m passed"; exit 1; }; done
 	@sh test/netbrowse-test.sh
 	@! sh test/netbrowse-test.sh --mutant >/dev/null 2>&1
+	@! sh test/netbrowse-test.sh --mutant-refused >/dev/null 2>&1
 	@sh test/boot-health-test.sh
 	@for m in NO_BEGIN NO_OK UPDATE_ARMS UNIT_ORDER NO_WINDOW; do ! sh test/boot-health-test.sh --mutant $$m >/dev/null 2>&1 || { echo "boot-health-test: mutant $$m passed"; exit 1; }; done
 	@sh test/kernel-entries-test.sh

@@ -1,5 +1,5 @@
 #!/bin/sh
-# sg-netbrowse computers OUT | shares OUT SERVER | shares2 OUT SERVER
+# sg-netbrowse computers OUT | shares OUT SERVER [AUTHFILE] | shares2 OUT SERVER [AUTHFILE]
 #
 # What File Explorer's Network folder shows (wine-sg 0469), one name per line
 # in OUT (UTF-8), for the signed-in user:
@@ -8,34 +8,49 @@
 #              answer WS-Discovery (Windows 10/11 PCs, other Stained Glass
 #              PCs: sg-wsd-probe) and those that answer NetBIOS name queries
 #   shares     SERVER's shared folders (smbclient; the user's Kerberos ticket
-#              on a domain, else as a guest). Hidden shares (ending in $),
-#              as Windows hides them.
+#              on a domain, else as a guest -- or as the user named in
+#              AUTHFILE, a smbclient credentials file: username=, password=,
+#              domain= lines). Hidden shares (ending in $), as Windows hides
+#              them. A list the server refuses (a Windows 10/11 PC lists its
+#              shares to no guest) exits 5, so File Explorer asks for a name
+#              and password, as Windows does (wine-sg 8332); an empty list
+#              is still 0.
 #   shares2    the same, each "name<TAB>comment" (the share's comment, as
 #              the server gives it): File Explorer's Comments column (wine-sg
 #              1471). An older sg-netbrowse exits 2 for it, unknown.
-# Always exits 0: an empty list is an answer.
+# Exits 0 otherwise: an empty list is an answer.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
 what=${1:-}; out=${2:-}
-[ -n "$out" ] || { echo "usage: sg-netbrowse computers OUT | shares OUT SERVER | shares2 OUT SERVER" >&2; exit 2; }
+[ -n "$out" ] || { echo "usage: sg-netbrowse computers OUT | shares OUT SERVER [AUTHFILE] | shares2 OUT SERVER [AUTHFILE]" >&2; exit 2; }
 tmp="$out.tmp"
 : > "$tmp"
 case "$what" in
 shares|shares2)
     server=${3:-}
     case "$server" in ''|-*|*[!A-Za-z0-9._-]*) mv "$tmp" "$out"; exit 0 ;; esac
+    authfile=${4:-}
     auth=-N
-    if [ -r /etc/stained-glass/role ] && grep -q '^realm=.' /etc/stained-glass/role && klist -s 2>/dev/null; then auth=--use-kerberos=required; fi
-    # smbclient -g: Disk|name|comment (a comment may hold a | of its own)
-    timeout 10 smbclient -g -L "//$server" "$auth" 2>/dev/null |
-        awk -F'|' -v comments="$([ "$what" = shares2 ] && echo 1)" '
+    if [ -n "$authfile" ]; then
+        if [ ! -f "$authfile" ] || [ ! -r "$authfile" ]; then mv "$tmp" "$out"; exit 5; fi
+        auth="--authentication-file=$authfile"
+    elif [ -r /etc/stained-glass/role ] && grep -q '^realm=.' /etc/stained-glass/role && klist -s 2>/dev/null; then
+        auth=--use-kerberos=required
+    fi
+    # smbclient -g: Disk|name|comment (a comment may hold a | of its own); its
+    # complaints (NT_STATUS_...) say whether the server refused the list
+    list=$(timeout 10 smbclient -g -L "//$server" "$auth" 2>&1)
+    printf '%s\n' "$list" | awk -F'|' -v comments="$([ "$what" = shares2 ] && echo 1)" '
             $1 == "Disk" && $2 !~ /\$$/ {
                 if (!comments) { print $2; next }
                 c = $3; for (i = 4; i <= NF; i++) c = c "|" $i
                 gsub(/[\t\r]/, " ", c)
                 print $2 "\t" c
             }' >> "$tmp"
+    if [ ! -s "$tmp" ] && printf '%s\n' "$list" | grep -qE 'NT_STATUS_(ACCESS_DENIED|LOGON_FAILURE|WRONG_PASSWORD|NO_SUCH_USER|ACCOUNT_[A-Z_]+|PASSWORD_[A-Z_]+|ACCOUNT_RESTRICTION)'; then
+        mv "$tmp" "$out"; exit 5
+    fi
     ;;
 computers)
     {

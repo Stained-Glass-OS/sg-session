@@ -1,3 +1,19 @@
+sg-session (0.1.0-326) unstable; urgency=medium
+
+  * sg-netbrowse: a computer that lists its shares to no guest says so
+    (ledger i1429, "SMB shares broken"). A Windows 10/11 PC refuses anonymous
+    callers, so \\PC in File Explorer was an empty folder with nothing said.
+    shares/shares2 exit 5 when the server refused the list (NT_STATUS_ACCESS_
+    DENIED, LOGON_FAILURE...), and take an AUTHFILE (a smbclient credentials
+    file) to list as that user; wine-sg 8332 asks for a name and password, as
+    Windows does. An empty list still exits 0, and an older File Explorer
+    ignores 5. test/netbrowse-test.sh: a stand-in Windows PC (refused as a
+    guest, listed as the user, wrong password 5), new mutant
+    --mutant-refused. Verified in a QA VM against a Samba server set up as
+    Windows' (SMB2/3, NTLMv2, no guest, no NetBIOS).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 03 Dec 2026 19:00:00 -0800
+
 sg-session (0.1.0-325) unstable; urgency=medium
 
   * Install now no longer stops itself (ledger i1295): an update that upgrades
