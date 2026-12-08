@@ -408,6 +408,22 @@ cl = calls()
 check("display restore: the three where they were kept, and the main display",
       "wlr-randr --output DP-1 --on --pos 1920,0 --output DP-2 --on --pos 1920,1080 --output HDMI-A-1 --on --pos 0,0" in cl
       and "xrandr --output DP-2 --primary" in cl, (lines, cl))
+# the main display kept where Wine's guess would take it anyway (HDMI-A-1 at 0,0), the X screen with
+# no primary (Xwayland forgot it at sign-in): it is still told -- with only the guess compared, the
+# kept main display was never set and Wine took the display at 0,0 for the main one after every reboot
+code, lines = ctl("display", "primary", "HDMI-A-1", env=XENV)
+three([(1920, 0), (1920, 1080), (0, 0)])
+calls()
+os.unlink(os.path.join(tmp, "primary"))
+code, lines = ctl("display", "restore", env=XENV)
+cl = calls()
+check("display restore: the kept main display is set when the X screen has none, though it is the one at 0,0",
+      "xrandr --output HDMI-A-1 --primary" in cl, (lines, cl))
+# (back as the checks below left them: DP-2 the main display, the three side by side)
+three([(1920, 0), (1920, 1080), (0, 0)])
+ctl("display", "primary", "DP-2", env=XENV)
+three([(0, 0), (1920, 0), (3840, 0)])
+calls()
 # two of them only (the laptop's other set) has its own layout: nothing restored
 with open(os.path.join(tmp, "outputs.json")) as f:
     o3 = json.load(f)

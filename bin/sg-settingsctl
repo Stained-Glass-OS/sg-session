@@ -789,17 +789,28 @@ def place_of(o):
     return int(pos.get("x") or 0), int(pos.get("y") or 0), int(round(w / sc)), int(round(h / sc))
 
 
+def x_primary():
+    """The X server's own primary output, None when it has none (Xwayland
+    forgets it when an output goes away and comes back)."""
+    if not os.environ.get("DISPLAY"):
+        return None
+    try:
+        for line in run(["xrandr", "--listmonitors"], check=False).splitlines():
+            f = line.split()
+            if len(f) >= 4 and f[0].endswith(":") and "*" in f[1]:
+                return f[-1]
+    except Fail:
+        pass
+    return None
+
+
 def primary_output(outs):
     """The main display: the X server's primary output (Wine's), else the one
     at 0,0, else the first that is on -- as Wine picks it."""
-    if len(outs) > 1 and os.environ.get("DISPLAY"):
-        try:
-            for line in run(["xrandr", "--listmonitors"], check=False).splitlines():
-                f = line.split()
-                if len(f) >= 4 and f[0].endswith(":") and "*" in f[1]:
-                    return f[-1]
-        except Fail:
-            pass
+    if len(outs) > 1:
+        prim = x_primary()
+        if prim:
+            return prim
     on = [o for o in outs if o.get("enabled", True)]
     for o in on:
         if place_of(o)[:2] == (0, 0):
@@ -1082,7 +1093,12 @@ def restore_layout():
             out.append("RESTORED *\tlayout\t%s" % " ".join("%s:%s" % (clean(n), "off" if n in off else "%d,%d" % (x, y))
                                                                for n, (x, y) in want.items()))
     prim = keyed.get(lay.get("primary"))
-    if prim and os.environ.get("DISPLAY") and primary_output(outputs()) != prim.get("name"):
+    # the X server's own primary output, not the guess primary_output makes without one: with
+    # none set (Xwayland forgot it at sign-in) the guess -- the display at 0,0, else the first --
+    # could be the kept main display's name, nothing was set, and Wine took the display at 0,0
+    # (the left one) for the main one after every reboot
+    have = primary_output(outputs()) if os.environ.get("SG_MUTANT_PRIMARY_GUESSED") else x_primary()
+    if prim and os.environ.get("DISPLAY") and have != prim.get("name"):
         try:
             set_primary(prim.get("name"))
             out.append("RESTORED %s\tprimary\tyes" % clean(prim.get("name", "")))
