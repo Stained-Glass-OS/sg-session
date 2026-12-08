@@ -18,6 +18,8 @@
 #   sg-settingsctl sound mute sink|source NAME yes|no
 #   sg-settingsctl sound chime      the volume chime, on the default output
 #   sg-settingsctl sound step up|down [--chime]   the default output 5 points
+#       (VOLUME n, MUTED yes|no -- as "sound mute-toggle" answers too: the
+#       compositor's volume indicator shows them)
 #       up or down (up unmutes), as the volume keys do: VOLUME <percent>
 #   sg-settingsctl sound mute-toggle   the default output: MUTED yes|no
 #   sg-settingsctl media           the session's media players (MPRIS)
@@ -410,12 +412,23 @@ def sound(args):
             run(["pactl", "set-sink-mute", sink, "0"])
         if len(args) == 3 and (up or not dev.get("mute")):
             chime()
-        return ["VOLUME %d" % pct]
+        # both, for the compositor's volume indicator (sg-compositor osd.c, GitHub #29):
+        # a step up unmutes, a step down leaves the mute as it was
+        return ["VOLUME %d" % pct, "MUTED %s" % yn(not up and bool(dev.get("mute")))]
     elif verb == "mute-toggle" and len(args) == 1:
         sink = run(["pactl", "get-default-sink"]).strip()
         run(["pactl", "set-sink-mute", sink, "toggle"])
         muted = run(["pactl", "get-sink-mute", sink], check=False).strip().endswith("yes")
-        return ["MUTED %s" % yn(muted)]
+        out = ["MUTED %s" % yn(muted)]
+        # and the level, which the volume indicator shows crossed out or not
+        try:
+            devs = json.loads(run(["pactl", "--format=json", "list", "sinks"], check=False) or "[]")
+        except ValueError:
+            devs = []
+        dev = next((d for d in devs if isinstance(d, dict) and d.get("name") == sink), None)
+        if dev is not None:
+            out.append("VOLUME %d" % percent_of(dev))
+        return out
     else:
         raise Fail("invalid", "usage: sound [default|volume|mute|apps|app-volume|app-mute|chime|step|mute-toggle ...]")
     return []

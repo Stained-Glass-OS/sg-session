@@ -218,7 +218,8 @@ import time as _time
 _time.sleep(0.5)
 got = calls()
 check("sound step up: 42% -> 45%, chimes",
-      code == 0 and "VOLUME 45" in lines and "pactl set-sink-volume alsa_output.pci-0000_00_1f.3.analog-stereo 45%" in got
+      code == 0 and "VOLUME 45" in lines and "MUTED no" in lines
+      and "pactl set-sink-volume alsa_output.pci-0000_00_1f.3.analog-stereo 45%" in got
       and any(c.startswith("pw-play") and chime_wav in c for c in got), (lines, got))
 code, lines = ctl("sound", "step", "down", env=CHENV)
 _time.sleep(0.3)
@@ -228,6 +229,9 @@ check("sound step down: 42% -> 40%, no chime unless asked",
 code, lines = ctl("sound", "mute-toggle", env=CHENV)
 check("sound mute-toggle: pactl toggles the default output",
       code == 0 and "pactl set-sink-mute alsa_output.pci-0000_00_1f.3.analog-stereo toggle" in calls(), lines)
+# the volume indicator (sg-compositor osd.c, GitHub #29) shows the level with the mute
+check("sound mute-toggle: says the level too (VOLUME 42), for the volume indicator",
+      "VOLUME 42" in lines and any(l.startswith("MUTED ") for l in lines), lines)
 code, lines = ctl("sound", "default", "source", "alsa_input.pci-0000_00_1f.3.analog-stereo")
 check("sound default: runs pactl set-default-source",
       code == 0 and "pactl set-default-source alsa_input.pci-0000_00_1f.3.analog-stereo" in calls(), lines)

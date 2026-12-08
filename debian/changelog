@@ -1,3 +1,14 @@
+sg-session (0.1.0-328) unstable; urgency=medium
+
+  * sg-settingsctl sound step and mute-toggle say both the level and the
+    mute (VOLUME n, MUTED yes|no) for the compositor's new volume indicator
+    (sg-compositor 0.2.0+sg94, ledger i1446, GitHub #29): a step said only
+    VOLUME, mute-toggle only MUTED. A step up unmutes, a step down keeps the
+    mute as it was. test/settingsctl-test.py checks both answers (they
+    failed on 0.1.0-327).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 07 Dec 2026 18:00:00 -0800
+
 sg-session (0.1.0-327) unstable; urgency=medium
 
   * Display: the main display is kept across reboots (ledger i1448, found
