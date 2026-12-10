@@ -1,3 +1,12 @@
+sg-session (0.1.0-329) unstable; urgency=medium
+
+  * The volume keys step the volume by 2, as Windows' do (GitHub #29: 5 was
+    too coarse): sg-settingsctl sound step goes to the next multiple of 2
+    (42% -> 44% or 40%). test/settingsctl-test.py (0.1.0-328 stepped to
+    45%; a build with the step of 5 fails it).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 10 Dec 2026 12:06:40 -0800
+
 sg-session (0.1.0-328) unstable; urgency=medium
 
   * sg-settingsctl sound step and mute-toggle say both the level and the

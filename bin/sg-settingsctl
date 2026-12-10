@@ -17,7 +17,7 @@
 #   sg-settingsctl sound volume sink|source NAME PERCENT      (0-150)
 #   sg-settingsctl sound mute sink|source NAME yes|no
 #   sg-settingsctl sound chime      the volume chime, on the default output
-#   sg-settingsctl sound step up|down [--chime]   the default output 5 points
+#   sg-settingsctl sound step up|down [--chime]   the default output 2 points (Windows' step)
 #       (VOLUME n, MUTED yes|no -- as "sound mute-toggle" answers too: the
 #       compositor's volume indicator shows them)
 #       up or down (up unmutes), as the volume keys do: VOLUME <percent>
@@ -405,7 +405,8 @@ def sound(args):
         if dev is None:
             raise Fail("notfound", "no sound output")
         now = percent_of(dev)
-        # to the next multiple of 5 up or down (37 -> 40 or 35)
+        # to the next multiple of 2 up or down (37 -> 38 or 36): Windows' volume keys step by 2
+        # (GitHub #29: 5 was too coarse)
         pct = min(100, (now // STEP + 1) * STEP) if up else max(0, (now - 1) // STEP * STEP)
         run(["pactl", "set-sink-volume", sink, "%d%%" % pct])
         if up and dev.get("mute"):
@@ -434,7 +435,7 @@ def sound(args):
     return []
 
 
-STEP = 5
+STEP = 2
 CHIME = os.environ.get("SG_CHIME", "/usr/share/sounds/stained-glass/volume-change.wav")
 
 

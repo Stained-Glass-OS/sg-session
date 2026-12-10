@@ -202,7 +202,7 @@ calls()
 code, lines = ctl("sound", "volume", "sink", "bluez_output.AA_BB.1", "75")
 check("sound volume: runs pactl set-sink-volume",
       code == 0 and "pactl set-sink-volume bluez_output.AA_BB.1 75%" in calls(), lines)
-# the volume keys and the chime (David 2026-10-02): 42% steps to 45 and 40,
+# the volume keys and the chime (David 2026-10-02): 42% steps to 44 and 40 (Windows' step of 2, GitHub #29),
 # the chime played (not waited for) at the new volume
 stand_in("pw-play", "exit 0")
 chime_wav = os.path.join(tmp, "chime.wav")
@@ -217,9 +217,9 @@ code, lines = ctl("sound", "step", "up", "--chime", env=CHENV)
 import time as _time
 _time.sleep(0.5)
 got = calls()
-check("sound step up: 42% -> 45%, chimes",
-      code == 0 and "VOLUME 45" in lines and "MUTED no" in lines
-      and "pactl set-sink-volume alsa_output.pci-0000_00_1f.3.analog-stereo 45%" in got
+check("sound step up: 42% -> 44%, chimes",
+      code == 0 and "VOLUME 44" in lines and "MUTED no" in lines
+      and "pactl set-sink-volume alsa_output.pci-0000_00_1f.3.analog-stereo 44%" in got
       and any(c.startswith("pw-play") and chime_wav in c for c in got), (lines, got))
 code, lines = ctl("sound", "step", "down", env=CHENV)
 _time.sleep(0.3)
