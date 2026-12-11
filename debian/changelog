@@ -1,3 +1,21 @@
+sg-session (0.1.0-330) unstable; urgency=medium
+
+  * The consent prompt over a dimmed picture of the desktop, as Windows'
+    secure desktop (GitHub #37, ledger i1462; with sg-compositor 0.2.0+sg96,
+    which takes the picture itself and shows it only on the secure
+    surface): sg-consent.exe tells the compositor where its windows are --
+    its panel and any other window on its screen (the On-Screen Keyboard,
+    a menu), in its X server's pixels, again when they change --
+    through sg-lockctl SECURERECT (numbers only, at most eight rectangles),
+    with its answer kept off the broker's pipe; sg-brokerd gives the
+    prompt SG_LOCK_CONTROL, the requester's compositor's control socket.
+    Who answers, the input and the timeout are unchanged.
+    test/lockctl-securerect-test.sh (0.1.0-329's sg-lockctl refuses it);
+    verified in the QA VM: the prompt over the dimmed desktop, Yes/No by
+    keyboard and pointer.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 11 Dec 2026 14:20:19 -0800
+
 sg-session (0.1.0-329) unstable; urgency=medium
 
   * The volume keys step the volume by 2, as Windows' do (GitHub #29: 5 was

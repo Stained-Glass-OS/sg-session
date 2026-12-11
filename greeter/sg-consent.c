@@ -65,6 +65,7 @@ static HBRUSH g_bg, g_panel, g_accent_br;
 static BOOL g_cred_mode, g_shadow_mode, g_capture_mode, g_done, g_waiting;
 static char g_requester[128], g_program[1024];
 static RECT g_panel_rc;
+static int g_main_w = 1, g_main_h = 1;   /* the main window's size as this program sees it */
 static WPARAM g_armed;       /* the answer key whose press we saw */
 static DWORD g_shown_at;
 
@@ -728,6 +729,78 @@ static HFONT location_font( void )
     return CreateFontA( -15, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI" );
 }
 
+
+/* GitHub #37: Windows shows the prompt over a dimmed picture of the desktop. The
+ * compositor took that picture as the prompt came (it never leaves the compositor);
+ * this tells it where the prompt's windows are -- the panel, and any other window
+ * shown on this prompt's screen (the On-Screen Keyboard, a menu) -- and it shows the
+ * picture, dimmed, everywhere else on the prompt's screen (sg-lockctl SECURERECT,
+ * the compositor's control socket, SG_LOCK_CONTROL from sg-brokerd). Only the look:
+ * nothing about who answers, the input or the timeout. */
+struct sg_rects { char text[512]; int n; };
+
+static BOOL CALLBACK collect_rect( HWND hwnd, LPARAM lp )
+{
+    struct sg_rects *r = (struct sg_rects *)lp;
+    RECT rc;
+    size_t len = strlen( r->text );
+    if (hwnd == g_main || !IsWindowVisible( hwnd ) || r->n >= 8 || !GetWindowRect( hwnd, &rc ) ||
+        rc.right <= rc.left || rc.bottom <= rc.top) return TRUE;
+    snprintf( r->text + len, sizeof(r->text) - len, " %ld %ld %ld %ld", rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top );
+    r->n++;
+    return TRUE;
+}
+
+static DWORD WINAPI secure_rect_thread( void *arg )
+{
+    char last[512] = "";
+    (void)arg;
+    if (!getenv( "SG_LOCK_CONTROL" )) return 0;
+    /* the X server's pixels: this program is scaled by Wine (it is not DPI aware);
+     * a DPI-aware thread reads the windows' real places */
+    SetThreadDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 );
+    for (;;)
+    {
+        struct sg_rects r = { "", 0 };
+        RECT whole;
+#ifndef SG_MUTANT_CONSENT_NO_RECT
+        GetWindowRect( g_main, &whole );
+        {
+            /* the panel, in the main window's own (scaled) coordinates: to the real ones */
+            double fx = (double)(whole.right - whole.left) / g_main_w, fy = (double)(whole.bottom - whole.top) / g_main_h;
+            snprintf( r.text, sizeof(r.text), "%ld %ld %ld %ld", whole.left + (long)(g_panel_rc.left * fx), whole.top + (long)(g_panel_rc.top * fy),
+                      (long)((g_panel_rc.right - g_panel_rc.left) * fx + 0.999), (long)((g_panel_rc.bottom - g_panel_rc.top) * fy + 0.999) );
+        }
+        r.n = 1;
+        EnumWindows( collect_rect, (LPARAM)&r );
+#endif
+        if (r.n && strcmp( r.text, last ))
+        {
+            char cmd[600];
+            STARTUPINFOA si = { sizeof(si) };
+            PROCESS_INFORMATION pi;
+            SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+            /* its answer must not reach our standard output: that is the broker's pipe */
+            HANDLE nul = CreateFileA( "NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL );
+            BOOL ok;
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = si.hStdOutput = si.hStdError = nul;
+            snprintf( cmd, sizeof(cmd), "\\\\?\\unix\\usr\\libexec\\stained-glass\\sg-lockctl SECURERECT %s", r.text );
+            ok = nul != INVALID_HANDLE_VALUE && CreateProcessA( NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi );
+            if (nul != INVALID_HANDLE_VALUE) CloseHandle( nul );
+            if (ok)
+            {
+                WaitForSingleObject( pi.hProcess, 3000 );
+                CloseHandle( pi.hThread );
+                CloseHandle( pi.hProcess );
+                strcpy( last, r.text );
+            }
+        }
+        Sleep( 250 );
+    }
+    return 0;
+}
+
 int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
 {
     WNDCLASSA wc = {0};
@@ -912,6 +985,9 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     if (g_cred_mode) sg_ease_start();
     g_shown_at = GetTickCount();
     SetForegroundWindow( g_main );
+    g_main_w = sw > 0 ? sw : 1;
+    g_main_h = sh > 0 ? sh : 1;
+    CreateThread( NULL, 0, secure_rect_thread, NULL, 0, NULL );
     /* Safe default: in the Yes/No prompt focus rests on No, so a stray Enter
      * denies; with credentials it starts in the user name. */
     first = g_cred_mode ? g_user : g_no;

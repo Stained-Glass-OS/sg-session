@@ -22,7 +22,7 @@ int main( int argc, char **argv )
     char out_part[4200];
     FILE *out = stdout;
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
-    char cmd[48], reply[256] = "", first[3] = "";
+    char cmd[256], reply[256] = "", first[3] = "";
     int got = 0;
     ssize_t n;
     int fd;
@@ -49,6 +49,19 @@ int main( int argc, char **argv )
                            !strcmp( argv[1], "XKILL" )) &&
              *argv[2] && strspn( argv[2], "0123456789" ) == strlen( argv[2] ) && strlen( argv[2] ) < 11)
         snprintf( cmd, sizeof(cmd), "%s %s\n", argv[1], argv[2] );
+    /* SECURERECT X Y W H [X Y W H ...]: the consent prompt's windows (at most 8), round which the
+     * compositor shows its dimmed picture of the desktop (GitHub #37); numbers only */
+    else if (argc >= 6 && argc <= 34 && (argc - 2) % 4 == 0 && !strcmp( argv[1], "SECURERECT" ))
+    {
+        int i, n = snprintf( cmd, sizeof(cmd), "SECURERECT" );
+        for (i = 2; i < argc; i++)
+        {
+            const char *a = argv[i] + (argv[i][0] == '-');
+            if (!*a || strspn( a, "0123456789" ) != strlen( a ) || strlen( argv[i] ) > 6) { fprintf( stderr, "sg-lockctl: numbers only\n" ); return 2; }
+            n += snprintf( cmd + n, sizeof(cmd) - n, " %s", argv[i] );
+        }
+        snprintf( cmd + n, sizeof(cmd) - n, "\n" );
+    }
     else if (argc != 2 || strlen( argv[1] ) > 16) { fprintf( stderr, "usage: sg-lockctl LOCK|STATUS|WINDOWS|XWINDOWS [--out FILE] | ACTIVATE|MINIMIZE DISPLAY WINDOW | XACTIVATE|XMINIMIZE|XCLOSE|XKILL WINDOW\n" ); return 2; }
     else snprintf( cmd, sizeof(cmd), "%s\n", argv[1] );
     if (!path || strlen( path ) >= sizeof(addr.sun_path)) { fprintf( stderr, "SG_LOCK_CONTROL not set\n" ); return 2; }

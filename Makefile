@@ -482,6 +482,7 @@ lint:
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' speech/sg-dictate
 	@python3 test/dictate-test.py
 	@python3 test/settingsctl-test.py
+	@sh test/lockctl-securerect-test.sh >/dev/null || { rc=$$?; [ $$rc -eq 77 ] || { sh test/lockctl-securerect-test.sh; exit 1; }; }
 	@sh test/app-defaults-test.sh >/dev/null || sh test/app-defaults-test.sh
 	@! SG_MUTANT_APPDEFAULTS_WHILE_RUNNING=1 sh test/app-defaults-test.sh >/dev/null
 	@python3 test/media-keys-test.py || [ $$? -eq 77 ]   # 77: skipped (no dbus-daemon, busctl or cc)

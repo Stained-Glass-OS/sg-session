@@ -869,6 +869,9 @@ static int consent_ui_start(struct consent_ui *ui, const struct surface *sf, con
         setsid();   /* its own process group, so teardown takes Xwayland too */
         signal(SIGCHLD, SIG_DFL);
         setenv("SG_LOCK_PRIV", sf->priv, 1);
+        /* the compositor's control socket: the prompt tells it where its windows
+         * are, for the dimmed picture of the desktop round them (GitHub #37) */
+        setenv("SG_LOCK_CONTROL", sf->control, 1);
         /* i1099 (c): the copies this account made of what it cannot read, for
          * the prompt to check the signature of: SG_CONSENT_COPYn (the copy) for
          * SG_CONSENT_COPYn_OF (the name in the command). Only the broker's. */
