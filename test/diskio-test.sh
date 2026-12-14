@@ -8,7 +8,8 @@
 #     disks; write and destructive ATA commands (WRITE DMA, SMART EXECUTE
 #     OFFLINE, SMART WRITE LOG, SECURITY ERASE, DOWNLOAD MICROCODE), other
 #     NVMe logs and Identify kinds, wrong sizes, and "open" with no socket to
-#     send the disk on are refused.
+#     send the disk on are refused; unmount takes only a partition of a disk
+#     (whether a mount is a system one is checked in the QA VM gate).
 # The real commands on real disks are wine-sg's test/rawdisk-gate.sh (QA VM).
 #   sh test/diskio-test.sh [--mutant]   (--mutant: built with SG_MUTANT_DISKIO_ANYONE; must fail)
 set -u
@@ -54,5 +55,17 @@ expect mine "bad arguments" nvme-log nvme0n1 2 4294967295 510
 expect mine "bad arguments" nvme-identify nvme0n1 3 0
 expect mine "not a command" nvme-format nvme0n1 0 0
 expect mine "stdout is not a socket" open sda
+expect mine "stdout is not a socket" open sda rw
+expect mine "not a command" open sda rw2
+expect other "only the SYSTEM account" open sda rw
+# unmount (FSCTL_LOCK_VOLUME / FSCTL_DISMOUNT_VOLUME): partitions of whole disks only
+expect other "only the SYSTEM account" unmount sda1
+expect other "only the SYSTEM account" unmount sda1 force
+for n in ../sda1 sda1/x "" loop0 dm-0 sr0 md0 . .. sdzz9; do
+    expect mine "not a partition of a disk" unmount "$n"
+done
+expect mine "not a whole disk" unmount sda1 now
+expect mine "not a whole disk" rescan sda1
+expect other "only the SYSTEM account" rescan sda
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

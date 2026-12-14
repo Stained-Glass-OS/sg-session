@@ -2618,14 +2618,21 @@ asks `disk/sg-diskio`:
   mountmgr keeps it for raw sector reads;
 - `ata NAME REGS SIZE`, `nvme-identify NAME CNS NSID`, `nvme-log NAME LID NSID SIZE`:
   a fixed, read-only list (see the file's header).
+- `open NAME rw` (batch 2, wine-sg 8431): the disk read-write -- wine-sg's mountmgr refuses
+  writes to the sectors of a volume Linux has (mounted, swap, under LVM/RAID/LUKS), Windows'
+  guard for a mounted volume;
+- `unmount PART [force]`: FSCTL_LOCK_VOLUME / FSCTL_DISMOUNT_VOLUME -- only mounts under
+  /media, /run/media, /mnt (a system mount, swap or a held device is refused); busy fails
+  unless forced (MNT_DETACH, a dismount);
+- `rescan NAME`: IOCTL_DISK_UPDATE_PROPERTIES (BLKRRPART).
 
 It refuses any uid but sgsystem's before anything else (the Windows system's
 processes run with the sgwine group, which every Windows user is in, so file
 permissions cannot single SYSTEM out), then names that are not whole disks,
 then commands not on the list -- all before the disk is opened. The postinst
-sets `cap_dac_read_search,cap_sys_rawio,cap_sys_admin+ep` (a dpkg upgrade
+sets `cap_dac_read_search,cap_dac_override,cap_sys_rawio,cap_sys_admin+ep` (dac_override:
+the disk node read-write) (a dpkg upgrade
 replaces the file, so every configure does it again). No disk node's
-permissions change. Writing a disk is not done yet (wine-sg refuses with
-ERROR_WRITE_PROTECT; Windows' FSCTL_LOCK_VOLUME guards come with it).
+permissions change.
 Gates: `test/diskio-test.sh` (lint; refusals, mutant SG_MUTANT_DISKIO_ANYONE),
 wine-sg's `test/rawdisk-gate.sh` (QA VM with an AHCI SATA and an NVMe disk).

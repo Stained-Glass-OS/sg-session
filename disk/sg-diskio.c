@@ -18,9 +18,18 @@
  * wine-sg for it is the disk's security descriptor's business (SYSTEM and
  * Administrators; a standard user is refused at the open, as on Windows).
  *
- *   sg-diskio open NAME
+ *   sg-diskio open NAME [rw]
  *       stdout must be a unix socket: sends the whole disk /dev/NAME opened
- *       read-only (SCM_RIGHTS), for the raw sectors.
+ *       read-only, or read-write (SCM_RIGHTS), for the raw sectors. wine-sg
+ *       refuses writes to the sectors of a volume Linux has (Windows' guard
+ *       for a mounted volume).
+ *   sg-diskio unmount PART [force]
+ *       FSCTL_LOCK_VOLUME / FSCTL_DISMOUNT_VOLUME: unmounts the partition (or
+ *       whole-disk volume) PART -- only mounts under /media, /run/media and
+ *       /mnt, never a system one, nor swap or a device under LVM/RAID/LUKS.
+ *       "force" (a dismount) detaches it even if busy; else busy fails.
+ *   sg-diskio rescan NAME
+ *       IOCTL_DISK_UPDATE_PROPERTIES: the kernel rereads the partition table.
  *   sg-diskio ata NAME REGS SIZE
  *       REGS: 14 hex digits -- features, count, lba low, lba mid, lba high,
  *       device, command. Writes the 8 result registers (error, count, lba
@@ -51,6 +60,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/mount.h>
+#include <dirent.h>
+#include <linux/fs.h>
 #include <scsi/sg.h>
 #include <linux/nvme_ioctl.h>
 
@@ -95,7 +107,7 @@ static int is_disk_name( const char *name )
 }
 
 /* the disk, read-only: a block device that is the whole disk sysfs names */
-static int open_disk( const char *name )
+static int open_disk( const char *name, int write )
 {
     char path[64], buf[32];
     unsigned int maj, min;
@@ -115,7 +127,7 @@ static int open_disk( const char *name )
     if (!access( path, F_OK )) return -REFUSED;
 
     snprintf( path, sizeof(path), "/dev/%s", name );
-    if ((fd = open( path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW )) == -1) return -FAILED;
+    if ((fd = open( path, (write ? O_RDWR : O_RDONLY) | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW )) == -1) return -FAILED;
     if (fstat( fd, &st ) == -1 || !S_ISBLK( st.st_mode ) || major( st.st_rdev ) != maj || minor( st.st_rdev ) != min)
     {
         close( fd );
@@ -346,6 +358,122 @@ static int nvme_admin( int fd, unsigned char opcode, unsigned int nsid, unsigned
     return ret;
 }
 
+
+/* a partition of a whole disk (sda1, nvme0n1p2, mmcblk0p1), or a whole disk */
+static int is_volume_name( const char *name, char *disk, size_t size )
+{
+    char path[128], real[4096], *base;
+
+    if (strlen( name ) >= 32 || strchr( name, '/' ) || name[0] == '.') return 0;
+    if (is_disk_name( name ))
+    {
+        snprintf( disk, size, "%s", name );
+        return 1;
+    }
+    snprintf( path, sizeof(path), "/sys/class/block/%s/partition", name );
+    if (access( path, F_OK )) return 0;
+    snprintf( path, sizeof(path), "/sys/class/block/%s", name );
+    if (!realpath( path, real ) || !(base = strrchr( real, '/' ))) return 0;
+    *base = 0;
+    if (!(base = strrchr( real, '/' )) || !is_disk_name( base + 1 )) return 0;
+    snprintf( disk, size, "%s", base + 1 );
+    return 1;
+}
+
+/* a mount point as mountinfo escapes it (\040 for a space) */
+static void unescape( char *s )
+{
+    char *d = s;
+    while (*s)
+    {
+        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7' && s[3] >= '0' && s[3] <= '7')
+        {
+            *d++ = (s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0');
+            s += 4;
+        }
+        else *d++ = *s++;
+    }
+    *d = 0;
+}
+
+static int is_removable_mount( const char *mp )
+{
+    return !strncmp( mp, "/media/", 7 ) || !strncmp( mp, "/run/media/", 11 ) || !strncmp( mp, "/mnt/", 5 );
+}
+
+static int do_unmount( const char *part, int force )
+{
+    char path[128], buf[64], line[4096], want[32], *mps[64];
+    unsigned int maj, min, n = 0, i;
+    struct dirent *de;
+    FILE *f;
+    DIR *dir;
+    int fd, ret = 0;
+    ssize_t len;
+
+    snprintf( path, sizeof(path), "/sys/class/block/%s/dev", part );
+    if ((fd = open( path, O_RDONLY | O_CLOEXEC )) == -1) return refuse( "no such device" );
+    len = read( fd, buf, sizeof(buf) - 1 );
+    close( fd );
+    if (len <= 0) return refuse( "no such device" );
+    buf[len] = 0;
+    if (sscanf( buf, "%u:%u", &maj, &min ) != 2) return refuse( "no such device" );
+    snprintf( path, sizeof(path), "/sys/class/block/%s/holders", part );
+    if ((dir = opendir( path )))
+    {
+        while ((de = readdir( dir ))) if (de->d_name[0] != '.') { closedir( dir ); return refuse( "under another device" ); }
+        closedir( dir );
+    }
+    if ((f = fopen( "/proc/swaps", "r" )))
+    {
+        while (fgets( line, sizeof(line), f ))
+        {
+            struct stat st;
+            char *sp = strchr( line, ' ' );
+            if (line[0] != '/' || !sp) continue;
+            *sp = 0;
+            if (!stat( line, &st ) && S_ISBLK( st.st_mode ) && major( st.st_rdev ) == maj && minor( st.st_rdev ) == min)
+            {
+                fclose( f );
+                return refuse( "swap" );
+            }
+        }
+        fclose( f );
+    }
+    snprintf( want, sizeof(want), "%u:%u", maj, min );
+    if (!(f = fopen( "/proc/self/mountinfo", "r" ))) return FAILED;
+    while (fgets( line, sizeof(line), f ) && n < 64)
+    {
+        char *fields[6], *p = line;
+        for (i = 0; i < 6 && p; i++)
+        {
+            fields[i] = p;
+            if ((p = strchr( p, ' ' ))) *p++ = 0;
+        }
+        if (i < 6 || strcmp( fields[2], want )) continue;
+        unescape( fields[4] );
+        if (!is_removable_mount( fields[4] ))
+        {
+            fclose( f );
+            for (i = 0; i < n; i++) free( mps[i] );
+            return refuse( "a system mount" );
+        }
+        mps[n++] = strdup( fields[4] );
+    }
+    fclose( f );
+    /* the last mounted first */
+    while (n--)
+    {
+        if (umount2( mps[n], force ? MNT_DETACH : 0 ) == -1)
+        {
+            fprintf( stderr, "sg-diskio: unmount %s: %s\n", mps[n], strerror( errno ) );
+            ret = FAILED;
+        }
+        free( mps[n] );
+    }
+    return ret;
+}
+
 int main( int argc, char **argv )
 {
 #ifndef SG_DISKIO_USER
@@ -360,11 +488,17 @@ int main( int argc, char **argv )
     struct passwd *pw = getpwnam( SG_DISKIO_USER );
     if (!pw || getuid() != pw->pw_uid) return refuse( "only the SYSTEM account may ask" );
 #endif
-    if (argc < 3) return refuse( "usage: sg-diskio open|ata|nvme-identify|nvme-log NAME ..." );
+    if (argc < 3) return refuse( "usage: sg-diskio open|ata|nvme-identify|nvme-log|unmount|rescan NAME ..." );
+    if (!strcmp( argv[1], "unmount" ) && (argc == 3 || (argc == 4 && !strcmp( argv[3], "force" ))))
+    {
+        char disk[32];
+        if (!is_volume_name( argv[2], disk, sizeof(disk) )) return refuse( "not a partition of a disk" );
+        return do_unmount( argv[2], argc == 4 );
+    }
     if (!is_disk_name( argv[2] )) return refuse( "not a whole disk" );
 
     /* what is asked, before the disk is touched */
-    if (!strcmp( argv[1], "open" ) && argc == 3)
+    if (!strcmp( argv[1], "open" ) && (argc == 3 || (argc == 4 && !strcmp( argv[3], "rw" ))))
     {
         struct stat st;
         if (fstat( 1, &st ) == -1 || !S_ISSOCK( st.st_mode )) return refuse( "stdout is not a socket" );
@@ -392,9 +526,10 @@ int main( int argc, char **argv )
         default: return refuse( "not a log sg-diskio reads" );
         }
     }
+    else if (!strcmp( argv[1], "rescan" ) && argc == 3) ;
     else return refuse( "not a command sg-diskio does" );
 
-    if ((fd = open_disk( argv[2] )) < 0)
+    if ((fd = open_disk( argv[2], !strcmp( argv[1], "open" ) && argc == 4 )) < 0)
     {
         if (fd == -REFUSED) return refuse( "not a whole disk" );
         fprintf( stderr, "sg-diskio: %s: %s\n", argv[2], strerror( errno ) );
@@ -405,6 +540,15 @@ int main( int argc, char **argv )
         /* the descriptor goes on without O_NONBLOCK */
         fcntl( fd, F_SETFL, fcntl( fd, F_GETFL ) & ~O_NONBLOCK );
         return send_fd( fd ) ? 0 : FAILED;
+    }
+    if (!strcmp( argv[1], "rescan" ))
+    {
+        if (ioctl( fd, BLKRRPART ) == -1)
+        {
+            fprintf( stderr, "sg-diskio: rescan %s: %s\n", argv[2], strerror( errno ) );
+            return FAILED;
+        }
+        return 0;
     }
     if (!strcmp( argv[1], "ata" )) return do_ata( fd, regs, size, ext );
     if (!strcmp( argv[1], "nvme-identify" ))

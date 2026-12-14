@@ -1,3 +1,21 @@
+sg-session (0.1.0-334) unstable; urgency=medium
+
+  * Raw disk access for elevated programs, batch 2 (ledger i1490, i1491;
+    with wine-sg 10.0-1320): sg-diskio hands the SYSTEM account a whole
+    disk read-write too ("open NAME rw"; wine-sg refuses writes to the
+    sectors of a volume Linux has), unmounts a volume for FSCTL_LOCK_VOLUME
+    / FSCTL_DISMOUNT_VOLUME ("unmount PART [force]": a partition of a whole
+    disk, only mounts under /media, /run/media, /mnt -- never a system one,
+    swap, or a device under LVM/RAID/LUKS; busy fails unless forced) and
+    rereads a partition table for IOCTL_DISK_UPDATE_PROPERTIES ("rescan
+    NAME", BLKRRPART). The postinst adds cap_dac_override (opening the disk
+    node read-write). Still only for sgsystem, refused first for anyone
+    else; no disk node's permissions change. test/diskio-test.sh checks the
+    new refusals (mutant caught); the commands themselves are wine-sg's
+    test/rawwrite-gate.sh (QA VM, scratch disk).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 04:22:02 -0800
+
 sg-session (0.1.0-333) unstable; urgency=medium
 
   * Stained Glass Firewall: name lookup on Public networks as Windows

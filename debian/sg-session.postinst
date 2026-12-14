@@ -144,8 +144,10 @@ case "$1" in
         done
         # Raw disk and SMART access for elevated programs, as on Windows
         # (CrystalDiskInfo, disk imagers; David 2026-12-13): sg-diskio is the
-        # only way in -- the disk read-only, and a fixed list of ATA / NVMe
-        # health commands -- and it does them only for the SYSTEM account
+        # only way in -- the disk (read-write: wine-sg keeps writes off a
+        # mounted volume's sectors), a fixed list of ATA / NVMe health
+        # commands, unmounting a non-system volume for a lock or dismount,
+        # rereading a partition table -- and it does them only for the SYSTEM account
         # (elevated programs run as SYSTEM; wine-sg's mountmgr asks it, and
         # lets in only SYSTEM and Administrators; sg-diskio refuses any other
         # uid before anything else). No disk node's permissions change.
@@ -153,7 +155,7 @@ case "$1" in
         if [ -f "$_diskio" ]; then
             chown root:root "$_diskio"
             chmod 0755 "$_diskio"
-            if ! setcap cap_dac_read_search,cap_sys_rawio,cap_sys_admin+ep "$_diskio" 2>/dev/null; then
+            if ! setcap cap_dac_read_search,cap_dac_override,cap_sys_rawio,cap_sys_admin+ep "$_diskio" 2>/dev/null; then
                 echo "sg-session: could not give sg-diskio its capabilities; disks will not be readable from Windows programs" >&2
             fi
         fi
