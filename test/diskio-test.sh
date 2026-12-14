@@ -64,6 +64,10 @@ expect other "only the SYSTEM account" unmount sda1 force
 for n in ../sda1 sda1/x "" loop0 dm-0 sr0 md0 . .. sdzz9; do
     expect mine "not a partition of a disk" unmount "$n"
 done
+expect other "only the SYSTEM account" remount sda1
+for n in ../sda1 sda1/x "" loop0 dm-0 sdzz9; do
+    expect mine "not a partition of a disk" remount "$n"
+done
 expect mine "not a whole disk" unmount sda1 now
 expect mine "not a whole disk" rescan sda1
 expect other "only the SYSTEM account" rescan sda

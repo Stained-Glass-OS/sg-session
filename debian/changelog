@@ -1,3 +1,20 @@
+sg-session (0.1.0-335) unstable; urgency=medium
+
+  * Raw disk access for elevated programs, batch 3 (ledger i1490, i1493;
+    with wine-sg 10.0-1324): sg-diskio keeps how a volume was mounted when
+    it unmounts it for FSCTL_LOCK_VOLUME / FSCTL_DISMOUNT_VOLUME
+    (/run/sg-diskio) and "remount PART" mounts it again there, as it was,
+    once the lock is released or the handle closed -- only at the places it
+    may unmount from (/media, /run/media, /mnt), file systems from a list,
+    never setuid programs or device nodes; an ATA PASS-THROUGH a USB bridge
+    does not translate (sense without ATA status) fails cleanly instead of
+    answering empty registers; "rescan" (IOCTL_DISK_UPDATE_PROPERTIES)
+    succeeds while a partition is in use, as Windows' does for a mounted
+    volume. Still only for sgsystem; no device node changes.
+    test/diskio-test.sh checks remount's refusals (mutant caught).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 15:07:59 -0800
+
 sg-session (0.1.0-334) unstable; urgency=medium
 
   * Raw disk access for elevated programs, batch 2 (ledger i1490, i1491;

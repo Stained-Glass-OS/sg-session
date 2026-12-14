@@ -28,6 +28,10 @@
  *       whole-disk volume) PART -- only mounts under /media, /run/media and
  *       /mnt, never a system one, nor swap or a device under LVM/RAID/LUKS.
  *       "force" (a dismount) detaches it even if busy; else busy fails.
+ *   sg-diskio remount PART
+ *       after the lock or dismount: mounts PART again as "unmount" found it
+ *       (kept in /run/sg-diskio), at the same places, never setuid or
+ *       device nodes, file systems from a list.
  *   sg-diskio rescan NAME
  *       IOCTL_DISK_UPDATE_PROPERTIES: the kernel rereads the partition table.
  *   sg-diskio ata NAME REGS SIZE
@@ -284,7 +288,7 @@ static int do_ata( int fd, unsigned char *r, unsigned long size, int ext )
     memset( out, 0, sizeof(out) );
     if (io.sb_len_wr >= 8 && (sense[0] & 0x7f) == 0x72)
     {
-        int i = 8, end = 8 + sense[7];
+        int i = 8, end = 8 + sense[7], found = 0;
         if (end > io.sb_len_wr) end = io.sb_len_wr;
         while (i + 1 < end)
         {
@@ -297,10 +301,26 @@ static int do_ata( int fd, unsigned char *r, unsigned long size, int ext )
                 out[4] = sense[i + 11];
                 out[5] = sense[i + 12];
                 out[6] = sense[i + 13];
+                found = 1;
                 break;
             }
             i += 2 + sense[i + 1];
         }
+        /* no ATA registers: the device did not take ATA PASS-THROUGH (a USB
+         * bridge without SAT answers ILLEGAL REQUEST) */
+        if (!found)
+        {
+            fprintf( stderr, "sg-diskio: no ATA status (sense key %#x, %02x/%02x)\n", sense[1] & 0x0f, sense[2], sense[3] );
+            free( data );
+            return FAILED;
+        }
+    }
+    else if (io.sb_len_wr >= 14 && (sense[0] & 0x7f) == 0x70 && (sense[2] & 0x0f) != 0x01 && (sense[2] & 0x0f) != 0x0b)
+    {
+        /* fixed-format sense that is no ATA PASS-THROUGH information */
+        fprintf( stderr, "sg-diskio: no ATA status (sense key %#x, %02x/%02x)\n", sense[2] & 0x0f, sense[12], sense[13] );
+        free( data );
+        return FAILED;
     }
     else if (io.sb_len_wr >= 12 && (sense[0] & 0x7f) == 0x70)
     {
@@ -401,6 +421,8 @@ static int is_removable_mount( const char *mp )
     return !strncmp( mp, "/media/", 7 ) || !strncmp( mp, "/run/media/", 11 ) || !strncmp( mp, "/mnt/", 5 );
 }
 
+static void record_mounts( const char *part, unsigned int maj, unsigned int min );
+
 static int do_unmount( const char *part, int force )
 {
     char path[128], buf[64], line[4096], want[32], *mps[64];
@@ -461,6 +483,7 @@ static int do_unmount( const char *part, int force )
         mps[n++] = strdup( fields[4] );
     }
     fclose( f );
+    record_mounts( part, maj, min );
     /* the last mounted first */
     while (n--)
     {
@@ -471,6 +494,114 @@ static int do_unmount( const char *part, int force )
         }
         free( mps[n] );
     }
+    return ret;
+}
+
+
+#define STATE_DIR "/run/sg-diskio"
+
+/* how a volume was mounted, for "remount" once the lock or dismount is over:
+ * mountpoint, file system, mount options, its own options (mountinfo's) */
+static void record_mounts( const char *part, unsigned int maj, unsigned int min )
+{
+    char path[128], line[4096], want[32];
+    FILE *f, *out = NULL;
+
+    snprintf( want, sizeof(want), "%u:%u", maj, min );
+    if (mkdir( STATE_DIR, 0700 ) == -1 && errno != EEXIST) return;
+    snprintf( path, sizeof(path), STATE_DIR "/%s", part );
+    if (!(f = fopen( "/proc/self/mountinfo", "r" ))) return;
+    while (fgets( line, sizeof(line), f ))
+    {
+        char *fields[6], *p = line, *sep, *fstype, *super;
+        int i;
+        for (i = 0; i < 6 && p; i++)
+        {
+            fields[i] = p;
+            if ((p = strchr( p, ' ' ))) *p++ = 0;
+        }
+        if (i < 6 || !p || strcmp( fields[2], want )) continue;
+        if (!(sep = strstr( p, "- " ))) continue;
+        fstype = sep + 2;
+        if (!(p = strchr( fstype, ' ' ))) continue;
+        *p++ = 0;
+        if (!(p = strchr( p, ' ' ))) continue;  /* the source */
+        super = p + 1;
+        super[strcspn( super, "\n" )] = 0;
+        if (!out && !(out = fopen( path, "w" ))) break;
+        fprintf( out, "%s\t%s\t%s\t%s\n", fields[4], fstype, fields[5], super );
+    }
+    fclose( f );
+    if (out) fclose( out );
+}
+
+static int fs_allowed( const char *fs )
+{
+    static const char *const list[] = { "ext2", "ext3", "ext4", "vfat", "msdos", "exfat", "ntfs3", "ntfs", "fuseblk",
+                                         "btrfs", "xfs", "f2fs", "iso9660", "udf", "hfsplus", NULL };
+    int i;
+    for (i = 0; list[i]; i++) if (!strcmp( fs, list[i] )) return 1;
+    return 0;
+}
+
+/* mounts again what "unmount" took away, as it was -- only at the places
+ * "unmount" may unmount from, never with setuid programs or device nodes */
+static int do_remount( const char *part )
+{
+    char path[128], dev[64], line[4096];
+    unsigned long base = MS_NOSUID | MS_NODEV;
+    FILE *f;
+    int ret = 0;
+
+    snprintf( path, sizeof(path), STATE_DIR "/%s", part );
+    if (!(f = fopen( path, "r" ))) return 0;  /* nothing was unmounted */
+    unlink( path );
+    snprintf( dev, sizeof(dev), "/dev/%s", part );
+    while (fgets( line, sizeof(line), f ))
+    {
+        char *mp = line, *fs, *opts, *super, *tok, *save, data[4096] = "";
+        unsigned long flags = base;
+        struct stat st;
+
+        line[strcspn( line, "\n" )] = 0;
+        if (!(fs = strchr( mp, '\t' ))) continue;
+        *fs++ = 0;
+        if (!(opts = strchr( fs, '\t' ))) continue;
+        *opts++ = 0;
+        if (!(super = strchr( opts, '\t' ))) continue;
+        *super++ = 0;
+        unescape( mp );
+        if (!is_removable_mount( mp ) || strstr( mp, "/../" ) || !fs_allowed( fs ) ||
+            stat( mp, &st ) == -1 || !S_ISDIR( st.st_mode ))
+        {
+            fprintf( stderr, "sg-diskio: not mounting %s at %s (%s)\n", part, mp, fs );
+            ret = FAILED;
+            continue;
+        }
+        for (tok = strtok_r( opts, ",", &save ); tok; tok = strtok_r( NULL, ",", &save ))
+        {
+            if (!strcmp( tok, "ro" )) flags |= MS_RDONLY;
+            else if (!strcmp( tok, "noexec" )) flags |= MS_NOEXEC;
+            else if (!strcmp( tok, "noatime" )) flags |= MS_NOATIME;
+            else if (!strcmp( tok, "nodiratime" )) flags |= MS_NODIRATIME;
+            else if (!strcmp( tok, "relatime" )) flags |= MS_RELATIME;
+            else if (!strcmp( tok, "sync" )) flags |= MS_SYNCHRONOUS;
+            else if (!strcmp( tok, "dirsync" )) flags |= MS_DIRSYNC;
+        }
+        for (tok = strtok_r( super, ",", &save ); tok; tok = strtok_r( NULL, ",", &save ))
+        {
+            if (!strcmp( tok, "rw" ) || !strcmp( tok, "ro" )) continue;
+            if (strlen( data ) + strlen( tok ) + 2 >= sizeof(data)) break;
+            if (data[0]) strcat( data, "," );
+            strcat( data, tok );
+        }
+        if (mount( dev, mp, fs, flags, data[0] ? data : NULL ) == -1)
+        {
+            fprintf( stderr, "sg-diskio: mount %s at %s: %s\n", dev, mp, strerror( errno ) );
+            ret = FAILED;
+        }
+    }
+    fclose( f );
     return ret;
 }
 
@@ -494,6 +625,12 @@ int main( int argc, char **argv )
         char disk[32];
         if (!is_volume_name( argv[2], disk, sizeof(disk) )) return refuse( "not a partition of a disk" );
         return do_unmount( argv[2], argc == 4 );
+    }
+    if (!strcmp( argv[1], "remount" ) && argc == 3)
+    {
+        char disk[32];
+        if (!is_volume_name( argv[2], disk, sizeof(disk) )) return refuse( "not a partition of a disk" );
+        return do_remount( argv[2] );
     }
     if (!is_disk_name( argv[2] )) return refuse( "not a whole disk" );
 
@@ -543,8 +680,15 @@ int main( int argc, char **argv )
     }
     if (!strcmp( argv[1], "rescan" ))
     {
+        /* a partition in use keeps the kernel from rereading the table; Windows'
+         * IOCTL_DISK_UPDATE_PROPERTIES does not fail for a mounted volume */
         if (ioctl( fd, BLKRRPART ) == -1)
         {
+            if (errno == EBUSY)
+            {
+                fprintf( stderr, "sg-diskio: rescan %s: a partition is in use, the table is reread when none is\n", argv[2] );
+                return 0;
+            }
             fprintf( stderr, "sg-diskio: rescan %s: %s\n", argv[2], strerror( errno ) );
             return FAILED;
         }

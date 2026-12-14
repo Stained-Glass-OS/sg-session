@@ -2624,7 +2624,12 @@ asks `disk/sg-diskio`:
 - `unmount PART [force]`: FSCTL_LOCK_VOLUME / FSCTL_DISMOUNT_VOLUME -- only mounts under
   /media, /run/media, /mnt (a system mount, swap or a held device is refused); busy fails
   unless forced (MNT_DETACH, a dismount);
-- `rescan NAME`: IOCTL_DISK_UPDATE_PROPERTIES (BLKRRPART).
+- `rescan NAME`: IOCTL_DISK_UPDATE_PROPERTIES (BLKRRPART; a partition in use is not an error);
+- `remount PART` (batch 3, wine-sg 8435): mounts again what `unmount` took away, as it was
+  (kept in /run/sg-diskio/PART), once the lock is released or the handle closed -- only at the
+  /media, /run/media, /mnt places, file systems from a list, always nosuid,nodev.
+USB and removable disks are whole raw disks too (wine-sg 8434); SAT for USB bridges goes
+through `ata` (a bridge without SAT fails cleanly).
 
 It refuses any uid but sgsystem's before anything else (the Windows system's
 processes run with the sgwine group, which every Windows user is in, so file
