@@ -3,7 +3,8 @@
 # Network discovery in a real kernel (ledger i0979, David 2026-11-28): two network namespaces joined
 # by a veth pair -- "this PC" (B) with sg-firewall's daemon, and another computer (A).
 #   - the answers to this PC's own discovery questions come in for 3 seconds after each question
-#     (WS-Discovery to 239.255.255.250:3702, NetBIOS broadcast to port 137), on a Private network
+#     (WS-Discovery to 239.255.255.250:3702, NetBIOS broadcast to port 137, an LLMNR name question to
+#     224.0.0.252:5355 -- i1429), on a Private network
 #     where Network Discovery is on: sg-wsd-probe finds A's name (A runs sg-wsd-publish);
 #   - nothing else comes in: the same port before the question, and after the 3 seconds, is dropped;
 #     on a Public network the answers are dropped too;
@@ -11,7 +12,7 @@
 #     A's probe finds it; made Public, it says Bye and A finds nothing.
 # Needs root (sudo -n): exits 77 without it, or without nft/ip.
 #
-#   discovery-netns-test.sh [--mutant FW_NO_DISCOVERY_WINDOW|FW_DISCOVERY_PUBLIC|WSD_PUBLISH_PUBLIC]
+#   discovery-netns-test.sh [--mutant FW_NO_DISCOVERY_WINDOW|FW_DISCOVERY_PUBLIC|WSD_PUBLISH_PUBLIC|FW_NO_LLMNR_WINDOW]
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
@@ -50,6 +51,7 @@ case "$MUTANT" in
     "") ;;
     FW_NO_DISCOVERY_WINDOW) sed 's/            if p in discovery:/            if False:/' "$FW" > "$T/sg-firewall"; ;;
     FW_DISCOVERY_PUBLIC) sed 's/if p != "public" and p in conf.groups/if p in conf.groups/; s/"network-discovery": ("Network Discovery", {"domain", "private"}/"network-discovery": ("Network Discovery", {"domain", "private", "public"}/' "$FW" > "$T/sg-firewall" ;;
+    FW_NO_LLMNR_WINDOW) sed '/224.0.0.252 udp dport 5355 update/d' "$FW" > "$T/sg-firewall" ;;
     WSD_PUBLISH_PUBLIC) sed 's/groups = listed \& {"domain", "private"}/groups = listed | {"public"}/' "$PUB" > "$T/sg-wsd-publish" ;;
     *) echo "unknown mutant $MUTANT"; exit 2 ;;
 esac
@@ -117,6 +119,10 @@ s.bind(("0.0.0.0", 40000))
 if mode != "before":
     if dest == "wsd":
         s.sendto(b"<probe/>", ("239.255.255.250", 3702))
+    elif dest == "llmnr":
+        # an LLMNR question for WINPC1, as systemd-resolved asks it for \\WINPC1 (i1429)
+        s.sendto(b"\x12\x34\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06WINPC1\x00\x00\x01\x00\x01",
+                 ("224.0.0.252", 5355))
     else:
         s.sendto(b"\x00\x01\x01\x10\x00\x01\x00\x00\x00\x00\x00\x00", ("10.198.0.255", 137))
 if mode == "late":
@@ -153,6 +159,9 @@ window() {   # MODE DEST SPORT -> got/none
 [ "$(window ask wsd 3702)" = got ] && pass "the answer to this PC's WS-Discovery question comes in" || fail "the WS-Discovery answer was dropped"
 [ "$(window late wsd 3702)" = none ] && pass "after the 3 seconds the port is closed again" || fail "the port stayed open after 3 seconds"
 [ "$(window ask nbns 137)" = got ] && pass "the answer to this PC's NetBIOS broadcast comes in" || fail "the NetBIOS answer was dropped"
+sleep 3.5   # the NetBIOS question's window (this PC's port 40000) closed first
+[ "$(window ask llmnr 5355)" = got ] && pass "the answer to this PC's LLMNR question (name lookup) comes in" || fail "the LLMNR answer was dropped"
+[ "$(window late llmnr 5355)" = none ] && pass "...and not after the 3 seconds" || fail "the LLMNR window stayed open"
 
 # 3. this PC publishes itself on Private
 printf '1111111111111111aaaaaaaaaaaaaaaa\n' > "$T/b-machine-id"
@@ -175,6 +184,7 @@ got=$(probe_b)
 case " $got" in *" WINPC1 "*) fail "Public network: WS-Discovery answers came in ($got)";;
     *) pass "Public network: the answers to this PC's questions stay out";; esac
 [ "$(window ask wsd 3702)" = none ] && pass "Public network: no 3-second window" || fail "Public network: the window opened"
+[ "$(window ask llmnr 5355)" = none ] && pass "Public network: LLMNR answers stay out (as Windows)" || fail "Public network: the LLMNR answer came in"
 
 [ $RC = 0 ] && echo "RESULT: PASS" || { echo "RESULT: FAIL"; sed 's/^/  daemon: /' "$T/daemon.err" | tail -5; }
 exit $RC

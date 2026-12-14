@@ -276,4 +276,11 @@ if [ "$1" = configure ] || [ "$1" = triggered ]; then
 fi
 
 #DEBHELPER#
+
+# Remote Desktop as the registry says (fDenyTSConnections, sg-remote-desktop):
+# an upgrade's stop of sg-rdpd is undone when it is on, and the firewall's
+# Remote Desktop group follows the switch (off until it is turned on, i1428)
+if [ "$1" = configure ] && [ -d /run/systemd/system ] && [ -x /usr/libexec/stained-glass/sg-remote-desktop ]; then
+    /usr/libexec/stained-glass/sg-remote-desktop apply >/dev/null 2>&1 || true
+fi
 exit 0

@@ -1,6 +1,9 @@
 # Remote Desktop (ADR 0010, pattern B): sign in over RDP and get a session.
 #
-# Off by default, as on Windows: `systemctl enable --now sg-rdpd` turns it on.
+# Off by default, as on Windows. The registry's switch turns it on and off
+# (HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections,
+# Settings > System > Remote Desktop; sg-remote-desktop): enabling this unit by
+# hand is undone the next time the registry is written.
 [Unit]
 Description=Stained Glass Remote Desktop
 Documentation=https://github.com/Stained-Glass-OS/stained-glass/blob/main/docs/decisions/0010-remote-access-and-the-lock-screen.md

@@ -1129,9 +1129,17 @@ The inbound firewall, as Windows has one (David 2026-10-07). On by default
   is its executable (a script: the script, not the interpreter).
 - **Built-in groups** (Windows' predefined rules), for system services only
   (uid < 1000, not a Wine program): Remote access (SSH, every network -- the
-  lab and David's ssh), Remote Desktop (every network, while sg-rdpd
-  listens), File and Printer Sharing and Network Discovery (Private),
-  Domain Controller (every network, while Samba listens).
+  lab and David's ssh), Remote Desktop (off until Remote Desktop is turned
+  on -- sg-remote-desktop turns it on for every network and off with
+  fDenyTSConnections, i1428), File and Printer Sharing and Network Discovery
+  (Private; Network Discovery is Windows' rule set: NetBIOS name/datagram
+  137/138, LLMNR 5355, SSDP 1900, UPnP TCP 2869, WS-Discovery 3702 and
+  5357/5358, mDNS 5353 -- i1429), Domain Controller (every network, while
+  Samba listens). The answers to this PC's own discovery and name questions
+  (WS-Discovery, NetBIOS broadcast, LLMNR, mDNS, SSDP) come in for 3 s on
+  Private/Domain only (discovery_reply sets). systemd-resolved asks LLMNR
+  from its own port 5355, so \\NAME on a Private network works through the
+  group's inbound 5355 too; on Public it is blocked, as David decided.
 - **The question**: a person's program (Windows or Linux) listening with no
   rule naming it -> `/run/stained-glass-firewall/ask/<uid>/<id>.ask`
   (0700, the person's); sg-shell's network icon (sg-netflyout) has Settings
@@ -1898,7 +1906,20 @@ cause of the "shell shows as bare /desktop" oddity.
 `sg-rdp-authd` is pattern B of ADR 0010: the technician types the username and
 password into the RDP client before connecting and lands in an unlocked desktop,
 as with `mstsc`. `sg-rdpd.service` runs it; it is installed **disabled**, as
-Remote Desktop is on Windows (`systemctl enable --now sg-rdpd`). The TLS
+Remote Desktop is on Windows. **The switch is the registry's** (ledger i1428,
+David 2026-12-13): `HKLM\SYSTEM\CurrentControlSet\Control\Terminal
+Server\fDenyTSConnections` (1 off, the default `sg-prefix-init` writes; 0 on),
+or Group Policy's `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal
+Services\fDenyTSConnections`, which wins. `sg-remote-desktop apply` (root) reads
+system.reg and enables/disables sg-rdpd; `sg-remote-desktop.path` runs it each
+time Wine writes system.reg (about 30 s after a change), and at boot. A change of
+the switch also turns the firewall's Remote Desktop group on (every network) or
+off -- the group is off by default now, as Windows' is. Settings > System >
+Remote Desktop writes the value from its elevated copy and then asks sg-admind
+for `remote-desktop on|off` (`sg-remote-desktop set`): applied at once, kept as
+"pushed" until system.reg, written later, holds it too (the firewall's
+registry-push pattern). Wine's `RegFlushKey` does not write the hive, hence the
+push. No NLA (below), so Settings has no NLA box. The TLS
 certificate is made on first start (`sg-rdp-cert`, `/etc/stained-glass/rdp/`,
 key 0600 root) and never overwritten, so an administrator may install their own.
 

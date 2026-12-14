@@ -86,6 +86,23 @@ set_machine_settings() {
     # so Wine draws its own -- the same Stained Glass caption as everywhere.
     wine reg add 'HKCU\Software\Wine\X11 Driver' /v Decorated /t REG_SZ /d N /f >/dev/null 2>&1 \
         || sg_log "WARNING: could not set the SYSTEM account's Decorated=N"
+    remote_desktop_default
+}
+
+# Remote Desktop's switch, where Windows keeps it (ledger i1428): fDenyTSConnections
+# 1 (off) unless someone set it; sg-remote-desktop turns sg-rdpd on and off with
+# it. A machine where an administrator turned sg-rdpd on by hand before the switch
+# existed keeps Remote Desktop on (0).
+remote_desktop_default() {
+    _ts='HKLM\System\CurrentControlSet\Control\Terminal Server'
+    wine reg query "$_ts" /v fDenyTSConnections >/dev/null 2>&1 && return 0
+    _deny=1
+    [ "$(systemctl is-enabled sg-rdpd.service 2>/dev/null)" = enabled ] && _deny=0
+    if wine reg add "$_ts" /v fDenyTSConnections /t REG_DWORD /d "$_deny" /f >/dev/null 2>&1; then
+        sg_log "Remote Desktop: fDenyTSConnections $_deny"
+    else
+        sg_log "WARNING: could not set fDenyTSConnections"
+    fi
 }
 
 # Registry defaults other packages ship in $SG_DEFAULTS_DIR (App Paths, file

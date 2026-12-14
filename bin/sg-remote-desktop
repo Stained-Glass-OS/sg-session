@@ -1,0 +1,275 @@
+#!/usr/bin/python3
+# sg-remote-desktop -- Remote Desktop on or off, the way Windows decides it
+# (David 2026-12-13, ledger i1428: "Remote desktop should have a toggle.
+# Potentially a registry setting to be toggled as well as a settings GUI.").
+#
+# The registry is the source of truth, where Windows keeps it:
+#
+#   HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server
+#       fDenyTSConnections = 1   Remote Desktop off (the default)
+#                          = 0   on
+#   HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services
+#       fDenyTSConnections       Group Policy's "Allow users to connect remotely
+#                                by using Remote Desktop Services": when it is
+#                                set it wins, and Settings shows the switch as
+#                                managed by the organization
+#
+# Whoever sets it -- regedit, reg.exe, PowerShell's Set-ItemProperty, Group
+# Policy, Settings > System > Remote Desktop -- turns Remote Desktop on or off:
+# on starts sg-rdpd (and keeps it on across restarts) and turns on the
+# firewall's built-in Remote Desktop group on every network, as Windows enables
+# its "Remote Desktop" rule group; off stops sg-rdpd and turns the group off.
+# The group follows the switch only when the switch changes, so an
+# administrator's own choice of networks for it (Allowed apps) stays until the
+# next change, as on Windows.
+#
+# Wine keeps the machine's registry in memory and writes system.reg about
+# every 30 seconds; sg-remote-desktop.path runs "apply" whenever the file is
+# written. Settings does not wait for that: its elevated copy writes the value
+# and then asks sg-admind for "remote-desktop on|off", which runs "set" here --
+# applied at once, and remembered as pushed until system.reg (written after it)
+# says the same thing itself.
+#
+#   sg-remote-desktop apply [--settle]
+#                                    the registry's value, applied (root); --settle
+#                                    first waits for Wine's write of system.reg to end
+#   sg-remote-desktop set on|off     a value the registry is about to hold (root)
+#   sg-remote-desktop status         enabled 0|1|unset, policy on|off|none,
+#                                    service active|inactive (anyone)
+#
+# Output: lines, then "OK" or "ERROR <kind> <message>"; exit 0, 3 denied,
+# 2 invalid, 4 managed by policy.
+#
+# Copyright (C) 2026 Stained Glass OS contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import os
+import re
+import subprocess
+import sys
+import syslog
+import time
+
+ENV = os.environ.get
+SYSTEM_REG = ENV("SG_RD_SYSTEM_REG", "/var/lib/stained-glass/prefix/system.reg")
+STATE_DIR = ENV("SG_RD_STATE", "/var/lib/stained-glass/remote-desktop")
+SYSTEMCTL = ENV("SG_RD_SYSTEMCTL", "systemctl")
+FIREWALL = ENV("SG_RD_FIREWALL", "sg-firewall")
+SERVICE = "sg-rdpd.service"
+PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+# system.reg's key names, lower case. Wine's CurrentControlSet is a link to
+# ControlSet001, so the value is stored under ControlSet001.
+TS_KEYS = ("system\\\\controlset001\\\\control\\\\terminal server",
+           "system\\\\currentcontrolset\\\\control\\\\terminal server")
+POLICY_KEY = "software\\\\policies\\\\microsoft\\\\windows nt\\\\terminal services"
+VALUE = "fdenytsconnections"
+
+
+class Fail(Exception):
+    def __init__(self, kind, message, code):
+        Exception.__init__(self, message)
+        self.kind, self.message, self.code = kind, message, code
+
+
+def log(msg):
+    syslog.syslog(syslog.LOG_INFO, msg)
+
+
+def read_registry(path=None):
+    """{key: fDenyTSConnections} for the Terminal Server and policy keys of system.reg."""
+    path = path or SYSTEM_REG
+    out = {}
+    want = set(TS_KEYS) | {POLICY_KEY}
+    try:
+        f = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with f:
+        cur = None
+        for line in f:
+            if line.startswith("["):
+                k = line[1:].split("]")[0].lower()
+                cur = k if k in want else None
+                continue
+            if cur is None or not line.startswith('"'):
+                continue
+            m = re.match(r'^"([^"\\]+)"=dword:([0-9a-fA-F]{1,8})\s*$', line)
+            if m and m.group(1).lower() == VALUE:
+                out[cur] = int(m.group(2), 16)
+    return out
+
+
+def state_path():
+    return os.path.join(STATE_DIR, "state")
+
+
+def read_state():
+    st = {}
+    try:
+        with open(state_path(), encoding="utf-8") as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if p[0] == "applied" and len(p) == 2 and p[1] in ("0", "1"):
+                    st["applied"] = int(p[1])
+                elif p[0] == "pushed" and len(p) == 3 and p[2] in ("0", "1"):
+                    st["pushed"] = (float(p[1]), int(p[2]))
+    except (OSError, ValueError):
+        pass
+    return st
+
+
+def write_state(st):
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    lines = []
+    if "applied" in st:
+        lines.append("applied\t%d\n" % st["applied"])
+    if "pushed" in st:
+        lines.append("pushed\t%f\t%d\n" % st["pushed"])
+    tmp = state_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("".join(lines))
+    os.replace(tmp, state_path())
+
+
+def policy():
+    """Group Policy's fDenyTSConnections, or None."""
+    return read_registry().get(POLICY_KEY)
+
+
+def wanted(st):
+    """fDenyTSConnections in force: the policy's, else the value pushed since system.reg was
+    last written, else system.reg's; None when nobody ever set it."""
+    reg = read_registry()
+    if POLICY_KEY in reg:
+        return reg[POLICY_KEY]
+    try:
+        mtime = os.stat(SYSTEM_REG).st_mtime
+    except OSError:
+        mtime = 0
+    if "pushed" in st and st["pushed"][0] > mtime:
+        return st["pushed"][1]
+    for k in TS_KEYS:
+        if k in reg:
+            return reg[k]
+    return None
+
+
+def systemctl(*args):
+    try:
+        r = subprocess.run([SYSTEMCTL] + list(args), capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=PATH + ":" + ENV("PATH", "")), stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+    return r.returncode, r.stdout.strip() or r.stderr.strip()
+
+
+def service_state():
+    enabled = systemctl("is-enabled", SERVICE)[1] == "enabled"
+    active = systemctl("is-active", SERVICE)[1] == "active"
+    return enabled, active
+
+
+def firewall_group(on):
+    try:
+        r = subprocess.run([FIREWALL, "group", "remote-desktop", "all" if on else "none"],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, PATH=PATH + ":" + ENV("PATH", "")))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log("the firewall's Remote Desktop group was not changed: %s" % e)
+        return False
+    if r.returncode:
+        log("the firewall's Remote Desktop group was not changed: %s" % (r.stdout + r.stderr).strip()[-300:])
+        return False
+    return True
+
+
+def apply():
+    st = read_state()
+    deny = wanted(st)
+    if deny is None:
+        # never set (a machine whose prefix has not been brought up to date yet): nothing changes
+        print("enabled\tunset")
+        return
+    on = deny == 0
+    enabled, active = service_state()
+    if on and not (enabled and active):
+        rc, out = systemctl("enable", "--now", SERVICE)
+        log("Remote Desktop turned on (fDenyTSConnections 0)" if not rc else "sg-rdpd did not start: %s" % out)
+    elif not on and (enabled or active):
+        rc, out = systemctl("disable", "--now", SERVICE)
+        log("Remote Desktop turned off (fDenyTSConnections 1)" if not rc else "sg-rdpd did not stop: %s" % out)
+    if st.get("applied") != deny:
+        if firewall_group(on):
+            st["applied"] = deny
+            write_state(st)
+            log("the firewall's Remote Desktop group: %s" % ("on, every network" if on else "off"))
+    print("enabled\t%d" % (1 if on else 0))
+
+
+def settle(limit=30.0):
+    """Wine's write of system.reg, finished: it opens the file and closes it again before writing a
+    temporary file (reg<pid><n>.tmp) and renaming it over -- the close is what wakes
+    sg-remote-desktop.path, before the new contents are there."""
+    d = os.path.dirname(SYSTEM_REG) or "."
+    end = time.monotonic() + limit
+    time.sleep(1.0)
+    while time.monotonic() < end:
+        try:
+            busy = any(n.startswith("reg") and n.endswith(".tmp") for n in os.listdir(d))
+            busy = busy or time.time() - os.stat(SYSTEM_REG).st_mtime < 1.0
+        except OSError:
+            busy = False
+        if not busy:
+            return
+        time.sleep(0.5)
+
+
+def need_root():
+    if os.geteuid() != 0 and ENV("SG_RD_TEST") != "1":
+        raise Fail("denied", "Turning Remote Desktop on or off needs an administrator.", 3)
+
+
+def cmd_set(a):
+    if len(a) != 1 or a[0] not in ("on", "off"):
+        raise Fail("invalid", "set on|off", 2)
+    need_root()
+    if policy() is not None:
+        raise Fail("managed", "Some settings are managed by your organization: Remote Desktop is set by Group Policy.", 4)
+    st = read_state()
+    st["pushed"] = (time.time(), 0 if a[0] == "on" else 1)
+    write_state(st)
+    apply()
+
+
+def cmd_status(a):
+    st = read_state()
+    deny = wanted(st)
+    pol = policy()
+    print("enabled\t%s" % ("unset" if deny is None else "1" if deny == 0 else "0"))
+    print("policy\t%s" % ("none" if pol is None else "on" if pol == 0 else "off"))
+    print("service\t%s" % ("active" if service_state()[1] else "inactive"))
+
+
+def main(argv):
+    syslog.openlog("sg-remote-desktop")
+    try:
+        if argv[:1] == ["apply"] and argv[1:] in ([], ["--settle"]):
+            need_root()
+            if argv[1:]:
+                settle()
+            apply()
+        elif argv[:1] == ["set"]:
+            cmd_set(argv[1:])
+        elif argv[:1] == ["status"] and len(argv) == 1:
+            cmd_status(argv[1:])
+        else:
+            raise Fail("invalid", "usage: sg-remote-desktop apply | set on|off | status", 2)
+    except Fail as e:
+        print("ERROR %s %s" % (e.kind, e.message))
+        return e.code
+    print("OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

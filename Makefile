@@ -217,6 +217,8 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -m 0755 bin/sg-dymo-queue $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	@# Windows' printers follow CUPS's (sg-printers-refresh.path).
 	install -m 0755 bin/sg-printers-refresh $(DESTDIR)$(PREFIX)/libexec/stained-glass/
+	@# Remote Desktop on or off as the registry says (fDenyTSConnections, sg-remote-desktop.path).
+	install -m 0755 bin/sg-remote-desktop $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	@# Linux programs print through Windows printer drivers: the queues
 	@# (sg-windows-printers.path) and their CUPS backend, root's alone so
 	@# CUPS runs it as root (it runs the Windows side as SYSTEM).
@@ -292,7 +294,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	    systemd/sg-lockd.service systemd/sg-update-prepare.service systemd/sg-defender.service systemd/sg-firewall.service \
 	    systemd/sg-wsd-publish.service \
 	    systemd/sg-update-prepare.timer systemd/sg-update-download.service systemd/sg-update-install.service systemd/sg-installd.socket \
-	    systemd/sg-installd@.service systemd/sg-rdpd.service \
+	    systemd/sg-installd@.service systemd/sg-rdpd.service systemd/sg-remote-desktop.path systemd/sg-remote-desktop.service \
 	    systemd/sg-netmountd.socket systemd/sg-netmountd@.service \
 	    systemd/sg-netd.socket systemd/sg-netd@.service \
 	    systemd/sg-sysinfod.socket systemd/sg-sysinfod@.service systemd/sg-devices-apply.service \
@@ -340,10 +342,11 @@ test-firewall:
 	    echo "mutant $$m caught"; done
 
 # Network discovery in a real kernel (needs sudo -n; 77 without): the answers to this PC's own
-# discovery questions for 3 s on Private networks, and its WS-Discovery publication (i0979).
+# discovery and name (LLMNR, i1429) questions for 3 s on Private networks, and its WS-Discovery
+# publication (i0979).
 test-discovery:
 	@sh test/discovery-netns-test.sh
-	@for m in FW_NO_DISCOVERY_WINDOW FW_DISCOVERY_PUBLIC WSD_PUBLISH_PUBLIC; do \
+	@for m in FW_NO_DISCOVERY_WINDOW FW_DISCOVERY_PUBLIC WSD_PUBLISH_PUBLIC FW_NO_LLMNR_WINDOW; do \
 	    if sh test/discovery-netns-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
 	    echo "mutant $$m caught"; done
 
@@ -446,6 +449,13 @@ lint:
 	@[ "$$(id -u)" = 0 ] || ! SG_MUTANT_NETCTL_TCP_ANY=1 python3 test/netctl-test.py >/dev/null 2>&1 || { echo "netctl-test: mutant NETCTL_TCP_ANY survived"; exit 1; }
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' bin/sg-firewall
 	@python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' bin/sg-wsd-probe bin/sg-wsd-publish
+	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' bin/sg-remote-desktop
+	@sh test/remote-desktop-test.sh
+	@! sh test/remote-desktop-test.sh --mutant RD_NO_POLICY >/dev/null 2>&1
+	@! sh test/remote-desktop-test.sh --mutant RD_PUSH_FOREVER >/dev/null 2>&1
+	@! sh test/remote-desktop-test.sh --mutant RD_NO_FIREWALL >/dev/null 2>&1
+	@! sh test/remote-desktop-test.sh --mutant RD_CCS_ONLY >/dev/null 2>&1
+	@! sh test/remote-desktop-test.sh --mutant RD_NO_SETTLE >/dev/null 2>&1
 	@python3 test/firewall-test.py >/dev/null || python3 test/firewall-test.py
 	@for m in $$(python3 test/firewall-test.py --list-mutants); do ! python3 test/firewall-test.py --mutant $$m >/dev/null 2>&1 || { echo "firewall mutant $$m survived"; exit 1; }; done
 	@python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' bin/sg-wam-msal bin/sg-wam-redirect

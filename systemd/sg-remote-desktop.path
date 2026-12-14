@@ -1,0 +1,13 @@
+[Unit]
+Description=Stained Glass: Remote Desktop follows the registry
+Documentation=https://github.com/Stained-Glass-OS/stained-glass
+# fDenyTSConnections (HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server,
+# or Group Policy's) set by regedit, reg.exe, PowerShell or a policy turns
+# Remote Desktop on or off when Wine writes the machine's registry to disk.
+
+[Path]
+PathChanged=/var/lib/stained-glass/prefix/system.reg
+Unit=sg-remote-desktop.service
+
+[Install]
+WantedBy=multi-user.target

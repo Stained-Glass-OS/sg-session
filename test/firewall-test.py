@@ -60,6 +60,12 @@ MUTANTS = {
     # discovery's answers let in on Public networks too (decide1)
     "FW_DISCOVERY_PUBLIC": ('if p != "public" and p in conf.groups.get("network-discovery", set())',
                             'if p in conf.groups.get("network-discovery", set()) | {"public"}'),
+    # Remote Desktop's group on by default (i1428: off until Remote Desktop is turned on)
+    "FW_RDP_GROUP_DEFAULT_ON": ('"remote-desktop": ("Remote Desktop", set(),', '"remote-desktop": ("Remote Desktop", {"domain", "private", "public"},'),
+    # the answers to this PC's LLMNR questions stay out (i1429: \\NAME by name)
+    "FW_NO_LLMNR_WINDOW": ('"\\t\\tip daddr 224.0.0.252 udp dport 5355 update', '"\\t\\tip daddr 224.0.0.253 udp dport 5355 update'),
+    # NetBIOS name is File and Printer Sharing's only (i1429: Windows' Network Discovery has it too)
+    "FW_ND_NO_NETBIOS": ('[("udp", "137,138,1900,3702,5353,5355"), ("tcp", "2869,5357,5358")]', '[("udp", "1900,3702,5353,5355"), ("tcp", "2869,5357,5358")]'),
     # a new network is Private
     "FW_NEW_NETWORK_PRIVATE": ('cat = conf.networks.get(uuid_, ["public"])[0]', 'cat = conf.networks.get(uuid_, ["private"])[0]'),
 }
@@ -254,7 +260,8 @@ def run_checks(fw, t):
     plan = fw.evaluate(conf, rules, ls)
     state = {(l.proto, l.port): (s, a) for l, a, s in plan.decisions}
     check(state[("tcp", 22)] == ("allowed", set(fw.PROFILES)), "SSH: allowed on every network (the built-in group)")
-    check(state[("tcp", 3389)] == ("allowed", set(fw.PROFILES)), "Remote Desktop: allowed on every network while it listens")
+    check(state[("tcp", 3389)][0] == "blocked",
+          "Remote Desktop: its group is off until Remote Desktop is turned on (i1428, as Windows)")
     check(state[("udp", 5353)] == ("allowed", {"domain", "private"}), "mDNS: Private (and Domain) only")
     check(state[("tcp", 445)] == ("allowed", {"domain", "private"}),
           "File Sharing's smbd (445): Private and Domain only, never Public -- the Domain Controller group is a DC's")
@@ -267,6 +274,25 @@ def run_checks(fw, t):
     check(state[("tcp", 7000)][0] == "blocked", "an unknown program: blocked, not asked")
     check((22, 22) in plan.open["public"]["tcp"] and (5353, 5353) not in plan.open["public"]["udp"],
           "Public: SSH open, mDNS closed")
+    # Remote Desktop turned on (sg-remote-desktop: "group remote-desktop all"): every network
+    rd = fw.Config()
+    rd.groups["remote-desktop"] = set(fw.PROFILES)
+    rdstate = {(l.proto, l.port): (s, a) for l, a, s in fw.evaluate(rd, fw.all_rules(rd, {}), ls).decisions}
+    check(rdstate[("tcp", 3389)] == ("allowed", set(fw.PROFILES)), "Remote Desktop on: allowed on every network while it listens")
+    # Windows' Network Discovery group (i1429): NetBIOS name (137) and LLMNR (5355) even with File and
+    # Printer Sharing off, on Private and Domain, never Public
+    nd = fw.Config()
+    nd.groups["file-sharing"] = set()
+    ndrules = fw.group_rules(nd)
+    def nd_allowed(proto, port):
+        out = set()
+        for r in ndrules:
+            if r.enabled and r.proto == proto and fw.port_in(r.ports, port):
+                out |= r.profiles
+        return out
+    check(nd_allowed("udp", 137) == {"domain", "private"} and nd_allowed("udp", 5355) == {"domain", "private"}
+          and nd_allowed("tcp", 2869) == {"domain", "private"} and nd_allowed("tcp", 5355) == set(),
+          "Network Discovery: NetBIOS name, LLMNR (UDP) and UPnP on Private and Domain (File Sharing off), LLMNR TCP not")
 
     # Sonos allowed on Private (the prompt's rule): its ports, all of them, on Private only
     conf.rules.append(fw.Rule("s0n0s000", True, "allow", {"private"}, "any", None, SONOS.upper(), "Sonos", "prompt"))
@@ -306,6 +332,11 @@ def run_checks(fw, t):
     check("update @discovery_reply4 { ip saddr . udp sport }" in text and "239.255.255.250 udp dport 3702" in text
           and "udp dport 137 fib daddr type broadcast" in text,
           "this PC's own discovery questions (WS-Discovery, NetBIOS broadcast) open a 3 s window")
+    check("ip daddr 224.0.0.252 udp dport 5355 update @discovery_reply4" in text
+          and "ip6 daddr ff02::1:3 udp dport 5355 update @discovery_reply6" in text
+          and "ip daddr 224.0.0.251 udp dport 5353 update @discovery_reply4" in text
+          and "ip daddr 239.255.255.250 udp dport 1900 update @discovery_reply4" in text,
+          "name lookup's questions (LLMNR, mDNS) and SSDP's search open the 3 s window too (i1429)")
     check("@discovery_reply4 accept" in priv and "@discovery_reply" not in pub,
           "...for their answers on Private networks, never Public")
     conf.profiles["public"] = False

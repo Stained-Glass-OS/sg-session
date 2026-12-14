@@ -1,0 +1,18 @@
+[Unit]
+Description=Stained Glass: Remote Desktop on or off, as the registry says
+Documentation=https://github.com/Stained-Glass-OS/stained-glass
+# At boot (after the prefix is brought up to date, which writes the value on
+# machines that never had it) and whenever system.reg is written
+# (sg-remote-desktop.path).
+After=sg-prefix-init.service sg-firewall.service
+ConditionPathExists=/var/lib/stained-glass/prefix/system.reg
+
+[Service]
+Type=oneshot
+# --settle: Wine's open-and-close of system.reg wakes the path unit before its
+# new contents are renamed in
+ExecStart=/usr/libexec/stained-glass/sg-remote-desktop apply --settle
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

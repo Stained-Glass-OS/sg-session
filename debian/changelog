@@ -1,3 +1,33 @@
+sg-session (0.1.0-331) unstable; urgency=medium
+
+  * Remote Desktop has a switch, the way Windows has one (David
+    2026-12-13, ledger i1428): HKLM\SYSTEM\CurrentControlSet\Control\
+    Terminal Server\fDenyTSConnections (1 off, the default; 0 on) -- or
+    Group Policy's HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal
+    Services value, which wins -- turns sg-rdpd on or off, whoever sets it
+    (regedit, reg.exe, PowerShell, a policy, Settings > System > Remote
+    Desktop with sg-shell 0.1.0-365). sg-remote-desktop applies it:
+    sg-remote-desktop.path runs it when Wine writes system.reg (about 30 s
+    after a change; it waits for the write to end), at boot, and after an
+    upgrade; Settings' change is applied at once (sg-admind's
+    "remote-desktop", "sg-remote-desktop set"). A change of the switch
+    turns the firewall's Remote Desktop group on (every network) or off;
+    the group is off by default now, as Windows' is. sg-prefix-init writes
+    the default (1), or 0 on a PC where sg-rdpd was turned on by hand, so
+    it stays on. test/remote-desktop-test.sh (in make lint) and its five
+    mutants.
+  * Stained Glass Firewall: Windows' Network Discovery rule set (David
+    2026-12-13, ledger i1429): the group now also has NetBIOS name and
+    datagram (UDP 137, 138) and UPnP (TCP 2869), and the answers to this
+    PC's own LLMNR and mDNS name questions and SSDP searches come in for
+    3 seconds as WS-Discovery's and NetBIOS's already did -- on Private and
+    Domain networks only; on Public they stay out, as on Windows.
+    test/firewall-test.py and test/discovery-netns-test.sh (LLMNR's answer
+    in, not after 3 s, not on Public) with new mutants. Nothing else in
+    the firewall's defaults changes.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sun, 13 Dec 2026 21:53:39 -0800
+
 sg-session (0.1.0-330) unstable; urgency=medium
 
   * The consent prompt over a dimmed picture of the desktop, as Windows'

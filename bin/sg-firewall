@@ -93,13 +93,19 @@ NETWORK_EVERY = 5.0
 # The built-in groups (Windows' predefined rule groups): ports the system's
 # own services listen on, allowed on these networks while a system service
 # (not a person's program) listens there.
+#
+# Remote Desktop is off until Remote Desktop is turned on (fDenyTSConnections, sg-remote-desktop
+# turns the group on and off with it), as Windows' "Remote Desktop" group is disabled until then.
+# Network Discovery is Windows' group of that name (David 2026-12-13, ledger i1429): NetBIOS name
+# and datagram (UDP 137, 138), LLMNR (UDP 5355), SSDP (UDP 1900), UPnP (TCP 2869), WS-Discovery
+# (UDP 3702) and its events (TCP 5357, 5358), and mDNS (UDP 5353) -- on Domain and Private networks.
 GROUPS = {
     "ssh": ("Remote access (SSH)", {"domain", "private", "public"}, [("tcp", "22")]),
-    "remote-desktop": ("Remote Desktop", {"domain", "private", "public"}, [("tcp", "3389"), ("udp", "3389")]),
+    "remote-desktop": ("Remote Desktop", set(), [("tcp", "3389"), ("udp", "3389")]),
     "file-sharing": ("File and Printer Sharing", {"domain", "private"},
                      [("tcp", "139,445,631"), ("udp", "137,138")]),
     "network-discovery": ("Network Discovery", {"domain", "private"},
-                          [("udp", "1900,3702,5353,5355"), ("tcp", "5357,5358")]),
+                          [("udp", "137,138,1900,3702,5353,5355"), ("tcp", "2869,5357,5358")]),
     "domain-controller": ("Domain Controller", {"domain", "private", "public"},
                           [("tcp", "53,88,135,389,445,464,636,3268,3269,49152-65535"),
                            ("udp", "53,88,123,389,464")]),
@@ -824,7 +830,11 @@ def nft_quote(s):
 # Discovery's answers (ledger i0979, David 2026-11-28): this PC asks the network who is there -- a
 # WS-Discovery Probe to 239.255.255.250 / ff02::c port 3702 (Windows PCs answer only that), a
 # NetBIOS name query broadcast to port 137 -- and the answers come back unicast, from each computer,
-# to the port the question went out from. To conntrack they are new connections, and they were
+# to the port the question went out from. Name lookup asks the same way (ledger i1429, David
+# 2026-12-13: Windows' Network Discovery rules): an LLMNR question for \\NAME to 224.0.0.252 /
+# ff02::1:3 port 5355 (systemd-resolved asks it for a one-word name), an mDNS question to
+# 224.0.0.251 / ff02::fb port 5353 and an SSDP search to 239.255.255.250 port 1900 are answered
+# unicast, to the asking port, too. To conntrack they are new connections, and they were
 # dropped. As Windows Defender Firewall lets unicast responses to multicast and broadcast in for 3
 # seconds, the answers to this PC's own questions come in for 3 seconds after each one: only UDP,
 # only to the address and port the question was sent from, only on the networks where Network
@@ -856,6 +866,12 @@ def ruleset(conf, plan, ifaces):
               "\t\tip daddr 239.255.255.250 udp dport 3702 update @discovery_reply4 { ip saddr . udp sport }",
               "\t\tip6 daddr ff02::c udp dport 3702 update @discovery_reply6 { ip6 saddr . udp sport }",
               "\t\tudp dport 137 fib daddr type broadcast update @discovery_reply4 { ip saddr . udp sport }",
+              "\t\t# name lookup: LLMNR and mDNS questions, and SSDP's search",
+              "\t\tip daddr 224.0.0.252 udp dport 5355 update @discovery_reply4 { ip saddr . udp sport }",
+              "\t\tip6 daddr ff02::1:3 udp dport 5355 update @discovery_reply6 { ip6 saddr . udp sport }",
+              "\t\tip daddr 224.0.0.251 udp dport 5353 update @discovery_reply4 { ip saddr . udp sport }",
+              "\t\tip6 daddr ff02::fb udp dport 5353 update @discovery_reply6 { ip6 saddr . udp sport }",
+              "\t\tip daddr 239.255.255.250 udp dport 1900 update @discovery_reply4 { ip saddr . udp sport }",
               "\t}"]
     for p in PROFILES:
         for kind, src in (("allow", plan.open[p]), ("block", plan.block[p])):
@@ -908,7 +924,7 @@ def ruleset(conf, plan, ifaces):
             t.append("\t\ttcp dport @%s_block_tcp drop" % p)
             t.append("\t\tudp dport @%s_block_udp drop" % p)
             if p in discovery:
-                t.append("\t\t# the answers to this PC's own discovery questions (WS-Discovery, NetBIOS)")
+                t.append("\t\t# the answers to this PC's own discovery and name questions (WS-Discovery, NetBIOS, LLMNR, mDNS, SSDP)")
                 t.append("\t\tip daddr . udp dport @discovery_reply4 accept")
                 t.append("\t\tip6 daddr . udp dport @discovery_reply6 accept")
             t.append("\t\ttcp dport @%s_allow_tcp accept" % p)
