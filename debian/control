@@ -18,7 +18,7 @@ Depends: ${misc:Depends}, ${shlibs:Depends}, grub-pc-bin, grub2-common, wine-sg 
          sg-mail, sg-pdf,
          python3-pymupdf, python3-cryptography, python3-asn1crypto, python3-pyhanko-certvalidator,
          ocrmypdf, tesseract-ocr, tesseract-ocr-eng, espeak-ng, sane-utils, fonts-urw-base35,
-         nftables, iptables,
+         nftables, iptables, libcap2-bin,
          gnome-keyring, libpam-gnome-keyring, libsecret-tools,
 Recommends: sg-shell, avahi-utils, systemd-coredump, speech-dispatcher, speech-dispatcher-espeak-ng, orca,
          python3-numpy, python3-onnxruntime, pulseaudio-utils,

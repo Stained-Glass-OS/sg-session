@@ -1,0 +1,416 @@
+/*
+ * sg-diskio: what a disk itself must answer, for the Windows system
+ * (wine-sg's mountmgr), and nothing else.
+ *
+ * On Windows an elevated program opens \\.\PhysicalDriveN, reads its raw
+ * sectors and asks it for its health (SMART: ATA IDENTIFY, SMART READ DATA,
+ * an NVMe drive's SMART / health log) -- CrystalDiskInfo, disk imagers. The
+ * Windows system's account (sgsystem: SYSTEM, which elevated programs run as)
+ * cannot do these alone on Linux: the disk node is root:disk 0660, ATA
+ * PASS-THROUGH needs CAP_SYS_RAWIO and an NVMe log page CAP_SYS_ADMIN.
+ *
+ * This program does exactly these, read-only, from a fixed list, and only
+ * for the SYSTEM account: it has the file capabilities cap_dac_read_search,
+ * cap_sys_rawio and cap_sys_admin (debian/sg-session.postinst) and refuses,
+ * before anything else, anyone whose real uid is not sgsystem's. (The Windows
+ * system's processes run with the sgwine group, which every Windows user is
+ * in, so file permissions cannot single SYSTEM out.) Which Windows callers get as far as asking
+ * wine-sg for it is the disk's security descriptor's business (SYSTEM and
+ * Administrators; a standard user is refused at the open, as on Windows).
+ *
+ *   sg-diskio open NAME
+ *       stdout must be a unix socket: sends the whole disk /dev/NAME opened
+ *       read-only (SCM_RIGHTS), for the raw sectors.
+ *   sg-diskio ata NAME REGS SIZE
+ *       REGS: 14 hex digits -- features, count, lba low, lba mid, lba high,
+ *       device, command. Writes the 8 result registers (error, count, lba
+ *       low, lba mid, lba high, device, status, 0), then SIZE bytes of data.
+ *       Commands: IDENTIFY (DEVICE, PACKET DEVICE), SMART READ DATA, READ
+ *       THRESHOLDS, READ LOG, RETURN STATUS, ENABLE OPERATIONS, READ LOG
+ *       EXT, CHECK POWER MODE.
+ *   sg-diskio nvme-identify NAME CNS NSID       (4096 bytes)
+ *   sg-diskio nvme-log NAME LID NSID SIZE       (SIZE bytes)
+ *       Identify: namespace, controller, active namespaces. Logs: error
+ *       information, SMART / health, firmware slot, commands supported,
+ *       device self-test.
+ *
+ * NAME is a whole disk's kernel name (sda, vdb, nvme0n1, mmcblk0) -- never
+ * a partition, never a path. Exit 0 done, 2 refused, 1 failed.
+ *
+ * Copyright (C) 2026 Stained Glass OS. AGPL-3.0-or-later.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <scsi/sg.h>
+#include <linux/nvme_ioctl.h>
+
+#define REFUSED 2
+#define FAILED 1
+
+static int refuse( const char *why )
+{
+    fprintf( stderr, "sg-diskio: refused: %s\n", why );
+    return REFUSED;
+}
+
+/* a whole disk's kernel name: sd*, vd*, hd*, xvd* (letters), nvme<N>n<N>, mmcblk<N> */
+static int is_disk_name( const char *name )
+{
+    const char *p = name;
+    size_t len;
+
+    if (!strncmp( name, "sd", 2 ) || !strncmp( name, "vd", 2 ) || !strncmp( name, "hd", 2 )) p = name + 2;
+    else if (!strncmp( name, "xvd", 3 )) p = name + 3;
+    else if (!strncmp( name, "nvme", 4 ))
+    {
+        p = name + 4;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') p++;
+        if (*p++ != 'n' || *p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') p++;
+        return !*p && strlen( name ) < 32;
+    }
+    else if (!strncmp( name, "mmcblk", 6 ))
+    {
+        p = name + 6;
+        if (*p < '0' || *p > '9') return 0;
+        while (*p >= '0' && *p <= '9') p++;
+        return !*p && strlen( name ) < 32;
+    }
+    else return 0;
+    len = strlen( p );
+    if (!len || len > 3) return 0;
+    while (*p >= 'a' && *p <= 'z') p++;
+    return !*p;
+}
+
+/* the disk, read-only: a block device that is the whole disk sysfs names */
+static int open_disk( const char *name )
+{
+    char path[64], buf[32];
+    unsigned int maj, min;
+    struct stat st;
+    int fd, sfd;
+    ssize_t len;
+
+    if (!is_disk_name( name )) return -REFUSED;
+    snprintf( path, sizeof(path), "/sys/block/%s/dev", name );
+    if ((sfd = open( path, O_RDONLY | O_CLOEXEC )) == -1) return -REFUSED;
+    len = read( sfd, buf, sizeof(buf) - 1 );
+    close( sfd );
+    if (len <= 0) return -REFUSED;
+    buf[len] = 0;
+    if (sscanf( buf, "%u:%u", &maj, &min ) != 2) return -REFUSED;
+    snprintf( path, sizeof(path), "/sys/block/%s/partition", name );
+    if (!access( path, F_OK )) return -REFUSED;
+
+    snprintf( path, sizeof(path), "/dev/%s", name );
+    if ((fd = open( path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW )) == -1) return -FAILED;
+    if (fstat( fd, &st ) == -1 || !S_ISBLK( st.st_mode ) || major( st.st_rdev ) != maj || minor( st.st_rdev ) != min)
+    {
+        close( fd );
+        return -REFUSED;
+    }
+    return fd;
+}
+
+static int write_all( const void *data, size_t size )
+{
+    const char *p = data;
+    while (size)
+    {
+        ssize_t ret = write( 1, p, size );
+        if (ret == -1 && errno == EINTR) continue;
+        if (ret <= 0) return 0;
+        p += ret;
+        size -= ret;
+    }
+    return 1;
+}
+
+static int send_fd( int fd )
+{
+    char byte = 'k';
+    union { struct cmsghdr hdr; char buf[CMSG_SPACE(sizeof(int))]; } ctl;
+    struct iovec iov = { &byte, 1 };
+    struct msghdr msg;
+    struct cmsghdr *cmsg;
+
+    memset( &msg, 0, sizeof(msg) );
+    memset( &ctl, 0, sizeof(ctl) );
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctl.buf;
+    msg.msg_controllen = sizeof(ctl.buf);
+    cmsg = CMSG_FIRSTHDR( &msg );
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy( CMSG_DATA( cmsg ), &fd, sizeof(int) );
+    return sendmsg( 1, &msg, 0 ) == 1;
+}
+
+static int parse_hex( const char *str, unsigned char *out, int count )
+{
+    int i;
+    if ((int)strlen( str ) != count * 2) return 0;
+    for (i = 0; i < count; i++)
+    {
+        unsigned int v;
+        char pair[3] = { str[2 * i], str[2 * i + 1], 0 };
+        if (!strchr( "0123456789abcdefABCDEF", pair[0] ) || !strchr( "0123456789abcdefABCDEF", pair[1] )) return 0;
+        sscanf( pair, "%x", &v );
+        out[i] = v;
+    }
+    return 1;
+}
+
+static int parse_uint( const char *str, unsigned long max, unsigned long *out )
+{
+    char *end;
+    unsigned long v;
+
+    if (!*str || *str == '-') return 0;
+    errno = 0;
+    v = strtoul( str, &end, 10 );
+    if (errno || *end || v > max) return 0;
+    *out = v;
+    return 1;
+}
+
+/* the ATA commands asked for, and how many bytes each brings back (-1: not one) */
+static long ata_allowed( const unsigned char *r, int *ext )
+{
+    unsigned int count = r[1] ? r[1] : 1;
+
+    *ext = 0;
+    switch (r[6])
+    {
+    case 0xec:  /* IDENTIFY DEVICE */
+    case 0xa1:  /* IDENTIFY PACKET DEVICE */
+        return 512;
+    case 0xe5:  /* CHECK POWER MODE */
+        return 0;
+    case 0x2f:  /* READ LOG EXT */
+        if (count > 16) return -1;
+        *ext = 1;
+        return count * 512;
+    case 0xb0:  /* SMART */
+        switch (r[0])
+        {
+        case 0xd0: return 512;            /* READ DATA */
+        case 0xd1: return 512;            /* READ ATTRIBUTE THRESHOLDS */
+        case 0xd5: return count > 16 ? -1 : (long)count * 512;  /* READ LOG */
+        case 0xda: return 0;              /* RETURN STATUS */
+        case 0xd8: return 0;              /* ENABLE OPERATIONS */
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static int do_ata( int fd, unsigned char *r, unsigned long size, int ext )
+{
+    unsigned char cdb[16], sense[64], out[8], *data = NULL;
+    sg_io_hdr_t io;
+
+    if (r[6] == 0xb0)  /* SMART's signature */
+    {
+        r[3] = 0x4f;
+        r[4] = 0xc2;
+    }
+    if (size && !(data = calloc( 1, size ))) return FAILED;
+
+    memset( cdb, 0, sizeof(cdb) );
+    cdb[0] = 0x85;  /* ATA PASS-THROUGH (16) */
+    cdb[1] = ((size ? 4 : 3) << 1) | ext;  /* PIO data-in, or non-data */
+    cdb[2] = 0x20 | (size ? 0x0e : 0);    /* CK_COND; T_DIR in, BYT_BLOK, length in the count */
+    cdb[4] = r[0];
+    cdb[6] = r[1];
+    cdb[8] = r[2];
+    cdb[10] = r[3];
+    cdb[12] = r[4];
+    cdb[13] = r[5];
+    cdb[14] = r[6];
+
+    memset( &io, 0, sizeof(io) );
+    memset( sense, 0, sizeof(sense) );
+    io.interface_id = 'S';
+    io.cmd_len = sizeof(cdb);
+    io.cmdp = cdb;
+    io.mx_sb_len = sizeof(sense);
+    io.sbp = sense;
+    io.dxfer_direction = size ? SG_DXFER_FROM_DEV : SG_DXFER_NONE;
+    io.dxfer_len = size;
+    io.dxferp = data;
+    io.timeout = 20000;
+    if (ioctl( fd, SG_IO, &io ) == -1)
+    {
+        fprintf( stderr, "sg-diskio: SG_IO: %s\n", strerror( errno ) );
+        free( data );
+        return FAILED;
+    }
+    if (io.host_status || (io.driver_status & 0x07))
+    {
+        fprintf( stderr, "sg-diskio: host %#x driver %#x\n", io.host_status, io.driver_status );
+        free( data );
+        return FAILED;
+    }
+
+    /* the registers the disk answered with: the ATA Status Return descriptor
+     * (descriptor-format sense), or fixed-format sense's ATA fields */
+    memset( out, 0, sizeof(out) );
+    if (io.sb_len_wr >= 8 && (sense[0] & 0x7f) == 0x72)
+    {
+        int i = 8, end = 8 + sense[7];
+        if (end > io.sb_len_wr) end = io.sb_len_wr;
+        while (i + 1 < end)
+        {
+            if (sense[i] == 0x09 && i + 13 < end)
+            {
+                out[0] = sense[i + 3];
+                out[1] = sense[i + 5];
+                out[2] = sense[i + 7];
+                out[3] = sense[i + 9];
+                out[4] = sense[i + 11];
+                out[5] = sense[i + 12];
+                out[6] = sense[i + 13];
+                break;
+            }
+            i += 2 + sense[i + 1];
+        }
+    }
+    else if (io.sb_len_wr >= 12 && (sense[0] & 0x7f) == 0x70)
+    {
+        out[0] = sense[3];
+        out[6] = sense[4];
+        out[5] = sense[5];
+        out[1] = sense[6];
+        out[2] = sense[9];
+        out[3] = sense[10];
+        out[4] = sense[11];
+    }
+    else if (io.status && io.status != 0x02)
+    {
+        fprintf( stderr, "sg-diskio: SCSI status %#x\n", io.status );
+        free( data );
+        return FAILED;
+    }
+    else out[6] = 0x50;  /* no sense: the command went through (DRDY, DSC) */
+
+    if (out[6] & 0x01) memset( data, 0, size );  /* the disk said no: no data */
+    if (!write_all( out, sizeof(out) ) || (size && !write_all( data, size )))
+    {
+        free( data );
+        return FAILED;
+    }
+    free( data );
+    return 0;
+}
+
+static int nvme_admin( int fd, unsigned char opcode, unsigned int nsid, unsigned int cdw10, unsigned int cdw11,
+                       unsigned int size )
+{
+    struct nvme_admin_cmd cmd;
+    unsigned char *data;
+    int ret;
+
+    if (!(data = calloc( 1, size ))) return FAILED;
+    memset( &cmd, 0, sizeof(cmd) );
+    cmd.opcode = opcode;
+    cmd.nsid = nsid;
+    cmd.addr = (unsigned long)data;
+    cmd.data_len = size;
+    cmd.cdw10 = cdw10;
+    cmd.cdw11 = cdw11;
+    cmd.timeout_ms = 20000;
+    if ((ret = ioctl( fd, NVME_IOCTL_ADMIN_CMD, &cmd )))
+    {
+        if (ret < 0) fprintf( stderr, "sg-diskio: NVMe admin command: %s\n", strerror( errno ) );
+        else fprintf( stderr, "sg-diskio: NVMe status %#x\n", ret );
+        free( data );
+        return FAILED;
+    }
+    ret = write_all( data, size ) ? 0 : FAILED;
+    free( data );
+    return ret;
+}
+
+int main( int argc, char **argv )
+{
+#ifndef SG_DISKIO_USER
+#define SG_DISKIO_USER "sgsystem"
+#endif
+    unsigned char regs[7];
+    unsigned long a = 0, b = 0, size = 0;
+    int fd, ext = 0;
+
+    /* the SYSTEM account's, nobody else's */
+#ifndef SG_MUTANT_DISKIO_ANYONE
+    struct passwd *pw = getpwnam( SG_DISKIO_USER );
+    if (!pw || getuid() != pw->pw_uid) return refuse( "only the SYSTEM account may ask" );
+#endif
+    if (argc < 3) return refuse( "usage: sg-diskio open|ata|nvme-identify|nvme-log NAME ..." );
+    if (!is_disk_name( argv[2] )) return refuse( "not a whole disk" );
+
+    /* what is asked, before the disk is touched */
+    if (!strcmp( argv[1], "open" ) && argc == 3)
+    {
+        struct stat st;
+        if (fstat( 1, &st ) == -1 || !S_ISSOCK( st.st_mode )) return refuse( "stdout is not a socket" );
+    }
+    else if (!strcmp( argv[1], "ata" ) && argc == 5)
+    {
+        long want;
+        if (!parse_hex( argv[3], regs, 7 ) || !parse_uint( argv[4], 65536, &size )) return refuse( "bad arguments" );
+        if ((want = ata_allowed( regs, &ext )) < 0) return refuse( "not a command sg-diskio does" );
+        if ((unsigned long)want != size) return refuse( "wrong size for the command" );
+    }
+    else if (!strcmp( argv[1], "nvme-identify" ) && argc == 5)
+    {
+        /* CNS 0 namespace (NSID), 1 controller, 2 active namespace list */
+        if (!parse_uint( argv[3], 2, &a ) || !parse_uint( argv[4], 0xffffffffUL, &b )) return refuse( "bad arguments" );
+    }
+    else if (!strcmp( argv[1], "nvme-log" ) && argc == 6)
+    {
+        if (!parse_uint( argv[3], 0xff, &a ) || !parse_uint( argv[4], 0xffffffffUL, &b ) ||
+            !parse_uint( argv[5], 4096, &size ) || !size || (size & 3))
+            return refuse( "bad arguments" );
+        switch (a)
+        {
+        case 0x01: case 0x02: case 0x03: case 0x05: case 0x06: break;
+        default: return refuse( "not a log sg-diskio reads" );
+        }
+    }
+    else return refuse( "not a command sg-diskio does" );
+
+    if ((fd = open_disk( argv[2] )) < 0)
+    {
+        if (fd == -REFUSED) return refuse( "not a whole disk" );
+        fprintf( stderr, "sg-diskio: %s: %s\n", argv[2], strerror( errno ) );
+        return FAILED;
+    }
+    if (!strcmp( argv[1], "open" ))
+    {
+        /* the descriptor goes on without O_NONBLOCK */
+        fcntl( fd, F_SETFL, fcntl( fd, F_GETFL ) & ~O_NONBLOCK );
+        return send_fd( fd ) ? 0 : FAILED;
+    }
+    if (!strcmp( argv[1], "ata" )) return do_ata( fd, regs, size, ext );
+    if (!strcmp( argv[1], "nvme-identify" ))
+        return nvme_admin( fd, 0x06, a == 1 ? 0 : (unsigned int)b, (unsigned int)a, 0, 4096 );
+    {
+        unsigned int numd = size / 4 - 1;
+        return nvme_admin( fd, 0x02, (unsigned int)b, (unsigned int)a | ((numd & 0xffff) << 16), numd >> 16, size );
+    }
+}

@@ -164,6 +164,9 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -d $(DESTDIR)$(PREFIX)/libexec/stained-glass
 	install -m 0755 build/sg-procagent build/sg-brokerd build/sg-elevate build/sg-elevated-run build/sg-netmountd \
 	    $(DESTDIR)$(PREFIX)/libexec/stained-glass/
+	@# Raw disks and SMART for the Windows system (wine-sg's mountmgr), for
+	@# SYSTEM only: its capabilities are set by the postinst.
+	install -m 0755 build/sg-diskio $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	@# The session's polkit agent and the broker monitor's answer to polkitd.
 	install -m 0755 build/sg-polkit-agent build/sg-polkit-respond $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	@# What sg-elevate can do, for Wine's ShellExecuteEx (wine-sg 0625: --ready).
@@ -529,6 +532,9 @@ lint:
 	@! sh test/procagent-stop-test.sh --mutant >/dev/null 2>&1
 	@sh test/procagent-supervise-test.sh
 	@! sh test/procagent-supervise-test.sh --mutant >/dev/null 2>&1
+	@# sg-diskio: SYSTEM only, read-only, a fixed list (raw disks and SMART, i1439)
+	@sh test/diskio-test.sh >/dev/null || { sh test/diskio-test.sh | grep FAIL; exit 1; }
+	@! sh test/diskio-test.sh --mutant >/dev/null 2>&1
 	@sh test/grub-bios-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 	@for m in NO_FALLBACK NO_COUNT; do ! sh test/grub-bios-test.sh --mutant $$m >/dev/null 2>&1 || { echo "grub-bios-test: mutant $$m passed"; exit 1; }; done
 	@sh test/boot-space-test.sh
@@ -796,6 +802,7 @@ procagent:
 	$(CC) $(CFLAGS_BRIDGE) -o build/sg-elevate broker/sg-elevate.c
 	$(CC) $(CFLAGS_BRIDGE) -o build/sg-elevated-run broker/sg-elevated-run.c
 	$(CC) $(CFLAGS_BRIDGE) -Wno-format-truncation -o build/sg-netmountd domain/sg-netmountd.c -lresolv
+	$(CC) $(CFLAGS_BRIDGE) -o build/sg-diskio disk/sg-diskio.c
 	@# The cross-process probe for sg-procagent-check (Windows PE, optional).
 	@if command -v $(MINGW64) >/dev/null 2>&1; then \
 	    $(MINGW64) -O2 -o build/sg-procmem-probe.exe test/sg-procmem-probe.c && \

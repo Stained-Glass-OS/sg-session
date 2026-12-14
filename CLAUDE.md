@@ -2597,3 +2597,30 @@ passed 37 checks on wine 10.0-56 but failed at dave's sign-in (that bug);
 the re-run with 10.0-61 was not done. Next: rebase the branch, build debs
 from worktrees, run the gate with sg-image's uncommitted-then-branched
 `test/domain-test.sh` (branch `domain-identity` in sg-image), merge on pass.
+
+## Raw disks and SMART: sg-diskio (i1439)
+
+David 2026-12-13: elevated programs use the disks as on Windows (CrystalDiskInfo,
+disk imagers). wine-sg 8426-8430 make the machine's whole disks
+`\\.\PhysicalDriveN` in mountmgr with Windows' disk descriptor (SYSTEM and
+Administrators all access; anyone else only READ_CONTROL | SYNCHRONIZE |
+FILE_READ_ATTRIBUTES, checked by the server at the open). mountmgr runs in the
+machine's winedevice.exe as sgsystem -- which cannot read a disk node, send ATA
+PASS-THROUGH (CAP_SYS_RAWIO) or read an NVMe log page (CAP_SYS_ADMIN) -- so it
+asks `disk/sg-diskio`:
+
+- `open NAME` hands the whole disk read-only over a unix socket (SCM_RIGHTS);
+  mountmgr keeps it for raw sector reads;
+- `ata NAME REGS SIZE`, `nvme-identify NAME CNS NSID`, `nvme-log NAME LID NSID SIZE`:
+  a fixed, read-only list (see the file's header).
+
+It refuses any uid but sgsystem's before anything else (the Windows system's
+processes run with the sgwine group, which every Windows user is in, so file
+permissions cannot single SYSTEM out), then names that are not whole disks,
+then commands not on the list -- all before the disk is opened. The postinst
+sets `cap_dac_read_search,cap_sys_rawio,cap_sys_admin+ep` (a dpkg upgrade
+replaces the file, so every configure does it again). No disk node's
+permissions change. Writing a disk is not done yet (wine-sg refuses with
+ERROR_WRITE_PROTECT; Windows' FSCTL_LOCK_VOLUME guards come with it).
+Gates: `test/diskio-test.sh` (lint; refusals, mutant SG_MUTANT_DISKIO_ANYONE),
+wine-sg's `test/rawdisk-gate.sh` (QA VM with an AHCI SATA and an NVMe disk).

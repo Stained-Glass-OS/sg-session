@@ -1,3 +1,23 @@
+sg-session (0.1.0-332) unstable; urgency=medium
+
+  * Raw disks and SMART for elevated programs, as on Windows (David
+    2026-12-13, ledger i1439; with wine-sg 10.0-1318): sg-diskio
+    (/usr/libexec/stained-glass, disk/sg-diskio.c) does what a disk itself
+    must answer for the Windows system and nothing else -- hands wine-sg's
+    mountmgr a whole disk read-only (SCM_RIGHTS), ATA IDENTIFY and SMART
+    READ DATA / THRESHOLDS / READ LOG / RETURN STATUS / ENABLE, READ LOG
+    EXT, CHECK POWER MODE through SG_IO ATA PASS-THROUGH (16), NVMe
+    Identify and the error / SMART-health / firmware / commands / self-test
+    log pages -- only for the SYSTEM account (it refuses any other uid
+    first; elevated programs run as SYSTEM). The postinst gives it
+    cap_dac_read_search, cap_sys_rawio and cap_sys_admin (setcap; Depends
+    libcap2-bin, which the image has through iproute2). No disk node's
+    permissions change. test/diskio-test.sh (in make lint) checks every
+    refusal without touching a disk; mutant SG_MUTANT_DISKIO_ANYONE caught;
+    the real commands are wine-sg's test/rawdisk-gate.sh (QA VM).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sun, 13 Dec 2026 23:45:13 -0800
+
 sg-session (0.1.0-331) unstable; urgency=medium
 
   * Remote Desktop has a switch, the way Windows has one (David
