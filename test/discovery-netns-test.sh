@@ -7,12 +7,14 @@
 #     224.0.0.252:5355 -- i1429), on a Private network
 #     where Network Discovery is on: sg-wsd-probe finds A's name (A runs sg-wsd-publish);
 #   - nothing else comes in: the same port before the question, and after the 3 seconds, is dropped;
-#     on a Public network the answers are dropped too;
+#     on a Public network discovery's answers are dropped too, but the answers to this PC's own name
+#     lookups (LLMNR, NetBIOS) come in, as Windows lets them (i1429 batch 2), while other computers'
+#     lookups to this PC go unanswered there;
 #   - this PC publishes itself (sg-wsd-publish under the daemon's status) on the Private network:
 #     A's probe finds it; made Public, it says Bye and A finds nothing.
 # Needs root (sudo -n): exits 77 without it, or without nft/ip.
 #
-#   discovery-netns-test.sh [--mutant FW_NO_DISCOVERY_WINDOW|FW_DISCOVERY_PUBLIC|WSD_PUBLISH_PUBLIC|FW_NO_LLMNR_WINDOW]
+#   discovery-netns-test.sh [--mutant FW_NO_DISCOVERY_WINDOW|FW_DISCOVERY_PUBLIC|WSD_PUBLISH_PUBLIC|FW_NO_LLMNR_WINDOW|FW_NAME_NOT_PUBLIC]
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
@@ -52,6 +54,7 @@ case "$MUTANT" in
     FW_NO_DISCOVERY_WINDOW) sed 's/            if p in discovery:/            if False:/' "$FW" > "$T/sg-firewall"; ;;
     FW_DISCOVERY_PUBLIC) sed 's/if p != "public" and p in conf.groups/if p in conf.groups/; s/"network-discovery": ("Network Discovery", {"domain", "private"}/"network-discovery": ("Network Discovery", {"domain", "private", "public"}/' "$FW" > "$T/sg-firewall" ;;
     FW_NO_LLMNR_WINDOW) sed '/224.0.0.252 udp dport 5355 update/d' "$FW" > "$T/sg-firewall" ;;
+    FW_NAME_NOT_PUBLIC) sed 's/return \[p for p in PROFILES if not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")\]/return [p for p in PROFILES if p != "public" and not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]/' "$FW" > "$T/sg-firewall" ;;
     WSD_PUBLISH_PUBLIC) sed 's/groups = listed \& {"domain", "private"}/groups = listed | {"public"}/' "$PUB" > "$T/sg-wsd-publish" ;;
     *) echo "unknown mutant $MUTANT"; exit 2 ;;
 esac
@@ -163,6 +166,38 @@ sleep 3.5   # the NetBIOS question's window (this PC's port 40000) closed first
 [ "$(window ask llmnr 5355)" = got ] && pass "the answer to this PC's LLMNR question (name lookup) comes in" || fail "the LLMNR answer was dropped"
 [ "$(window late llmnr 5355)" = none ] && pass "...and not after the 3 seconds" || fail "the LLMNR window stayed open"
 
+# 2b. other computers' lookups: this PC's LLMNR responder (root, as systemd-resolved: Network
+# Discovery's group) answers on Private; on Public it must not be reached (below)
+cat > "$T/responder.py" <<'EOF'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", 5355))
+while True:
+    d, a = s.recvfrom(512)
+    s.sendto(b"answer:" + d[:12], a)
+EOF
+cat > "$T/others.py" <<'EOF'
+# the other computer asks this PC (10.198.0.2:5355) directly; prints got/none
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("0.0.0.0", 40001))
+s.settimeout(1.5)
+for _ in range(2):
+    s.sendto(b"\x56\x78\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x05SGPC7\x00\x00\x01\x00\x01", ("10.198.0.2", 5355))
+    try:
+        s.recvfrom(100); print("got"); break
+    except socket.timeout:
+        pass
+else:
+    print("none")
+EOF
+inb "$PY" "$T/responder.py" 2>/dev/null &
+PIDS="$PIDS $!"
+others() { ina "$PY" "$T/others.py" 2>/dev/null; }
+sleep 4    # the firewall sees it listening
+[ "$(others)" = got ] && pass "Private network: another computer's LLMNR question is answered (Network Discovery)" || fail "Private network: this PC's responder was not reached"
+
 # 3. this PC publishes itself on Private
 printf '1111111111111111aaaaaaaaaaaaaaaa\n' > "$T/b-machine-id"
 inb unshare -u sh -c "hostname sgpc7; SG_WSD_STATUS=$T/run/status SG_WSD_MACHINE_ID=$T/b-machine-id SG_WSD_SMB_CONF=/nonexistent SG_WSD_EVERY=1 exec $PY $T/pub.py" 2>"$T/bpub.err" &
@@ -183,8 +218,16 @@ grep -q 'stopped publishing' "$T/bpub.err" && pass "it stopped publishing (Bye) 
 got=$(probe_b)
 case " $got" in *" WINPC1 "*) fail "Public network: WS-Discovery answers came in ($got)";;
     *) pass "Public network: the answers to this PC's questions stay out";; esac
-[ "$(window ask wsd 3702)" = none ] && pass "Public network: no 3-second window" || fail "Public network: the window opened"
-[ "$(window ask llmnr 5355)" = none ] && pass "Public network: LLMNR answers stay out (as Windows)" || fail "Public network: the LLMNR answer came in"
+[ "$(window ask wsd 3702)" = none ] && pass "Public network: no 3-second window for discovery (WS-Discovery)" || fail "Public network: the WS-Discovery window opened"
+# name lookup on Public, as Windows (i1429 batch 2): the answers to this PC's own lookups come in...
+sleep 3.5
+[ "$(window ask llmnr 5355)" = got ] && pass "Public network: the answer to this PC's LLMNR question comes in (as Windows)" || fail "Public network: the LLMNR answer was dropped"
+sleep 3.5
+[ "$(window ask nbns 137)" = got ] && pass "Public network: the answer to this PC's NetBIOS broadcast comes in" || fail "Public network: the NetBIOS answer was dropped"
+sleep 3.5
+[ "$(window before llmnr 5355)" = none ] && pass "Public network: an unasked datagram to the asking port is still dropped" || fail "Public network: an unasked datagram came in"
+# ...but other computers' lookups are not answered (Network Discovery's inbound rules are not on Public)
+[ "$(others)" = none ] && pass "Public network: another computer's LLMNR question to this PC goes unanswered" || fail "Public network: this PC answered another computer's lookup"
 
 [ $RC = 0 ] && echo "RESULT: PASS" || { echo "RESULT: FAIL"; sed 's/^/  daemon: /' "$T/daemon.err" | tail -5; }
 exit $RC

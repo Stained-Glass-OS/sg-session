@@ -1,3 +1,19 @@
+sg-session (0.1.0-333) unstable; urgency=medium
+
+  * Stained Glass Firewall: name lookup on Public networks as Windows
+    (ledger i1429, David: "emulate windows"): the answers to this PC's own
+    LLMNR, mDNS and NetBIOS name lookups come in for 3 seconds on every
+    network, Public too -- Windows' unicast response to multicast --
+    unless a program turned that off for the network type
+    (DisableUnicastResponsesToMulticastBroadcast). Answering other PCs'
+    lookups stays Network Discovery's, never on Public; WS-Discovery's and
+    SSDP's answers stay Private and Domain only. test/firewall-test.py
+    (mutants FW_NAME_NOT_PUBLIC, FW_NAME_IGNORES_SETTING) and
+    test/discovery-netns-test.sh (Public: LLMNR and NetBIOS answers in,
+    another computer's question unanswered; mutant FW_NAME_NOT_PUBLIC).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 00:07:19 -0800
+
 sg-session (0.1.0-332) unstable; urgency=medium
 
   * Raw disks and SMART for elevated programs, as on Windows (David

@@ -345,11 +345,12 @@ test-firewall:
 	    echo "mutant $$m caught"; done
 
 # Network discovery in a real kernel (needs sudo -n; 77 without): the answers to this PC's own
-# discovery and name (LLMNR, i1429) questions for 3 s on Private networks, and its WS-Discovery
+# discovery questions for 3 s on Private networks, its name lookups' (LLMNR, NetBIOS) on every
+# network as Windows (i1429), other PCs' lookups unanswered on Public, and its WS-Discovery
 # publication (i0979).
 test-discovery:
 	@sh test/discovery-netns-test.sh
-	@for m in FW_NO_DISCOVERY_WINDOW FW_DISCOVERY_PUBLIC WSD_PUBLISH_PUBLIC FW_NO_LLMNR_WINDOW; do \
+	@for m in FW_NO_DISCOVERY_WINDOW FW_DISCOVERY_PUBLIC WSD_PUBLISH_PUBLIC FW_NO_LLMNR_WINDOW FW_NAME_NOT_PUBLIC; do \
 	    if sh test/discovery-netns-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
 	    echo "mutant $$m caught"; done
 

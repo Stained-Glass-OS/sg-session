@@ -1135,11 +1135,16 @@ The inbound firewall, as Windows has one (David 2026-10-07). On by default
   (Private; Network Discovery is Windows' rule set: NetBIOS name/datagram
   137/138, LLMNR 5355, SSDP 1900, UPnP TCP 2869, WS-Discovery 3702 and
   5357/5358, mDNS 5353 -- i1429), Domain Controller (every network, while
-  Samba listens). The answers to this PC's own discovery and name questions
-  (WS-Discovery, NetBIOS broadcast, LLMNR, mDNS, SSDP) come in for 3 s on
-  Private/Domain only (discovery_reply sets). systemd-resolved asks LLMNR
-  from its own port 5355, so \\NAME on a Private network works through the
-  group's inbound 5355 too; on Public it is blocked, as David decided.
+  Samba listens). The answers to this PC's own discovery questions
+  (WS-Discovery, SSDP) come in for 3 s on Private/Domain only
+  (discovery_reply sets); the answers to its own name lookups (LLMNR, mDNS,
+  NetBIOS broadcast) on every network, Public too (name_reply sets), as
+  Windows' unicast-response-to-multicast (David: "emulate windows"), unless
+  DisableUnicastResponsesToMulticastBroadcast is set for that profile.
+  Answering other PCs' lookups stays Network Discovery's inbound rules: never
+  on Public. systemd-resolved asks LLMNR from its own port 5355, so on
+  Public the window briefly lets datagrams to this PC's 5355 in (3 s after
+  each of its own questions).
 - **The question**: a person's program (Windows or Linux) listening with no
   rule naming it -> `/run/stained-glass-firewall/ask/<uid>/<id>.ask`
   (0700, the person's); sg-shell's network icon (sg-netflyout) has Settings

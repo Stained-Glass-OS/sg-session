@@ -66,6 +66,12 @@ MUTANTS = {
     "FW_NO_LLMNR_WINDOW": ('"\\t\\tip daddr 224.0.0.252 udp dport 5355 update', '"\\t\\tip daddr 224.0.0.253 udp dport 5355 update'),
     # NetBIOS name is File and Printer Sharing's only (i1429: Windows' Network Discovery has it too)
     "FW_ND_NO_NETBIOS": ('[("udp", "137,138,1900,3702,5353,5355"), ("tcp", "2869,5357,5358")]', '[("udp", "1900,3702,5353,5355"), ("tcp", "2869,5357,5358")]'),
+    # the answers to this PC's own name lookups kept out on Public (i1429 batch 2: Windows lets them in)
+    "FW_NAME_NOT_PUBLIC": ('return [p for p in PROFILES if not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]',
+                           'return [p for p in PROFILES if p != "public" and not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]'),
+    # programs' "no unicast responses" ignored for name lookups
+    "FW_NAME_IGNORES_SETTING": ('return [p for p in PROFILES if not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]',
+                                'return list(PROFILES)'),
     # a new network is Private
     "FW_NEW_NETWORK_PRIVATE": ('cat = conf.networks.get(uuid_, ["public"])[0]', 'cat = conf.networks.get(uuid_, ["private"])[0]'),
 }
@@ -330,15 +336,23 @@ def run_checks(fw, t):
     check("echo-request" not in pub and "echo-request" in priv, "ping answered on Private, not Public")
     check(pub.rstrip().endswith("counter drop"), "Public ends in drop")
     check("update @discovery_reply4 { ip saddr . udp sport }" in text and "239.255.255.250 udp dport 3702" in text
-          and "udp dport 137 fib daddr type broadcast" in text,
-          "this PC's own discovery questions (WS-Discovery, NetBIOS broadcast) open a 3 s window")
-    check("ip daddr 224.0.0.252 udp dport 5355 update @discovery_reply4" in text
-          and "ip6 daddr ff02::1:3 udp dport 5355 update @discovery_reply6" in text
-          and "ip daddr 224.0.0.251 udp dport 5353 update @discovery_reply4" in text
           and "ip daddr 239.255.255.250 udp dport 1900 update @discovery_reply4" in text,
-          "name lookup's questions (LLMNR, mDNS) and SSDP's search open the 3 s window too (i1429)")
+          "this PC's own discovery questions (WS-Discovery, SSDP) open a 3 s window")
     check("@discovery_reply4 accept" in priv and "@discovery_reply" not in pub,
           "...for their answers on Private networks, never Public")
+    check("ip daddr 224.0.0.252 udp dport 5355 update @name_reply4" in text
+          and "ip6 daddr ff02::1:3 udp dport 5355 update @name_reply6" in text
+          and "ip daddr 224.0.0.251 udp dport 5353 update @name_reply4" in text
+          and "udp dport 137 fib daddr type broadcast update @name_reply4" in text,
+          "this PC's own name lookups (LLMNR, mDNS, NetBIOS broadcast) open a 3 s window (i1429)")
+    check("@name_reply4 accept" in priv and "@name_reply4 accept" in pub and "@name_reply6 accept" in pub,
+          "...for their answers on every network, Public too, as Windows (i1429 batch 2)")
+    check((5355, 5355) not in plan.open["public"]["udp"] and (137, 137) not in plan.open["public"]["udp"],
+          "Public: other PCs' lookups (LLMNR 5355, NetBIOS 137) are not answered")
+    quiet = fw.Config()
+    quiet.settings = {"public": {"DisableUnicastResponsesToMulticastBroadcast": 1}}
+    qpub = fw.ruleset(quiet, plan, {}).split("chain public {")[1].split("}")[0]
+    check("@name_reply" not in qpub, "...unless a program turned unicast responses off for Public")
     conf.profiles["public"] = False
     pub_off = fw.ruleset(conf, plan, {}).split("chain public {")[1].split("}")[0]
     check("accept" in pub_off and "drop" not in pub_off, "the firewall off for Public: everything in")

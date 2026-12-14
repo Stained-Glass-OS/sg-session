@@ -828,18 +828,20 @@ def nft_quote(s):
 
 
 # Discovery's answers (ledger i0979, David 2026-11-28): this PC asks the network who is there -- a
-# WS-Discovery Probe to 239.255.255.250 / ff02::c port 3702 (Windows PCs answer only that), a
-# NetBIOS name query broadcast to port 137 -- and the answers come back unicast, from each computer,
-# to the port the question went out from. Name lookup asks the same way (ledger i1429, David
-# 2026-12-13: Windows' Network Discovery rules): an LLMNR question for \\NAME to 224.0.0.252 /
-# ff02::1:3 port 5355 (systemd-resolved asks it for a one-word name), an mDNS question to
-# 224.0.0.251 / ff02::fb port 5353 and an SSDP search to 239.255.255.250 port 1900 are answered
-# unicast, to the asking port, too. To conntrack they are new connections, and they were
-# dropped. As Windows Defender Firewall lets unicast responses to multicast and broadcast in for 3
-# seconds, the answers to this PC's own questions come in for 3 seconds after each one: only UDP,
-# only to the address and port the question was sent from, only on the networks where Network
-# Discovery is on (never Public), and not where a program turned unicast responses off
-# (DisableUnicastResponsesToMulticastBroadcast, Windows' setting). Nothing else is opened.
+# WS-Discovery Probe to 239.255.255.250 / ff02::c port 3702 (Windows PCs answer only that), an SSDP
+# search to 239.255.255.250 port 1900 -- and the answers come back unicast, from each computer, to
+# the port the question went out from. Name lookup asks the same way (ledger i1429, David 2026-12-13:
+# "emulate windows"): an LLMNR question for \\NAME to 224.0.0.252 / ff02::1:3 port 5355
+# (systemd-resolved asks it for a one-word name), an mDNS question to 224.0.0.251 / ff02::fb port
+# 5353, a NetBIOS name query broadcast to port 137. To conntrack the answers are new connections,
+# and they were dropped. As Windows Defender Firewall lets unicast responses to multicast and
+# broadcast in for 3 seconds, the answers to this PC's own questions come in for 3 seconds after
+# each one: only UDP, only to the address and port the question was sent from, and not where a
+# program turned unicast responses off (DisableUnicastResponsesToMulticastBroadcast, Windows'
+# setting). Name lookup's answers on every network, Public too, as Windows (a PC on a Public network
+# still finds \\NAME; what Public blocks is answering other PCs' lookups -- Network Discovery's
+# inbound rules, never on Public); discovery's (WS-Discovery, SSDP) only where Network Discovery is
+# on, never Public (decide1). Nothing else is opened.
 DISCOVERY_WINDOW = "3s"
 
 
@@ -848,31 +850,40 @@ def discovery_profiles(conf):
             and not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]
 
 
+def name_profiles(conf):
+    return [p for p in PROFILES if not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]
+
+
 def ruleset(conf, plan, ifaces):
     """The whole table, as nft -f text. ifaces: {interface: profile}."""
     t = ["table inet %s {" % TABLE,
          '\tcomment "Stained Glass Firewall (sg-firewall): made by the program, changes here are replaced"']
     discovery = discovery_profiles(conf)
-    if discovery:
+    names = name_profiles(conf)
+    sets = (["discovery_reply"] if discovery else []) + (["name_reply"] if names else [])
+    for name in sets:
         for fam, typ in (("4", "ipv4_addr"), ("6", "ipv6_addr")):
-            t += ["\tset discovery_reply%s {" % fam,
+            t += ["\tset %s%s {" % (name, fam),
                   "\t\ttype %s . inet_service" % typ,
                   "\t\tflags dynamic,timeout",
                   "\t\ttimeout %s" % DISCOVERY_WINDOW,
                   "\t}"]
+    if sets:
         t += ["\tchain output {",
-              "\t\ttype filter hook output priority filter; policy accept;",
-              "\t\t# this PC's own discovery questions: their answers may come in for %s" % DISCOVERY_WINDOW,
-              "\t\tip daddr 239.255.255.250 udp dport 3702 update @discovery_reply4 { ip saddr . udp sport }",
-              "\t\tip6 daddr ff02::c udp dport 3702 update @discovery_reply6 { ip6 saddr . udp sport }",
-              "\t\tudp dport 137 fib daddr type broadcast update @discovery_reply4 { ip saddr . udp sport }",
-              "\t\t# name lookup: LLMNR and mDNS questions, and SSDP's search",
-              "\t\tip daddr 224.0.0.252 udp dport 5355 update @discovery_reply4 { ip saddr . udp sport }",
-              "\t\tip6 daddr ff02::1:3 udp dport 5355 update @discovery_reply6 { ip6 saddr . udp sport }",
-              "\t\tip daddr 224.0.0.251 udp dport 5353 update @discovery_reply4 { ip saddr . udp sport }",
-              "\t\tip6 daddr ff02::fb udp dport 5353 update @discovery_reply6 { ip6 saddr . udp sport }",
-              "\t\tip daddr 239.255.255.250 udp dport 1900 update @discovery_reply4 { ip saddr . udp sport }",
-              "\t}"]
+              "\t\ttype filter hook output priority filter; policy accept;"]
+        if discovery:
+            t += ["\t\t# this PC's own discovery questions: their answers may come in for %s" % DISCOVERY_WINDOW,
+                  "\t\tip daddr 239.255.255.250 udp dport 3702 update @discovery_reply4 { ip saddr . udp sport }",
+                  "\t\tip6 daddr ff02::c udp dport 3702 update @discovery_reply6 { ip6 saddr . udp sport }",
+                  "\t\tip daddr 239.255.255.250 udp dport 1900 update @discovery_reply4 { ip saddr . udp sport }"]
+        if names:
+            t += ["\t\t# this PC's own name lookups (LLMNR, mDNS, NetBIOS): their answers may come in for %s" % DISCOVERY_WINDOW,
+                  "\t\tip daddr 224.0.0.252 udp dport 5355 update @name_reply4 { ip saddr . udp sport }",
+                  "\t\tip6 daddr ff02::1:3 udp dport 5355 update @name_reply6 { ip6 saddr . udp sport }",
+                  "\t\tip daddr 224.0.0.251 udp dport 5353 update @name_reply4 { ip saddr . udp sport }",
+                  "\t\tip6 daddr ff02::fb udp dport 5353 update @name_reply6 { ip6 saddr . udp sport }",
+                  "\t\tudp dport 137 fib daddr type broadcast update @name_reply4 { ip saddr . udp sport }"]
+        t += ["\t}"]
     for p in PROFILES:
         for kind, src in (("allow", plan.open[p]), ("block", plan.block[p])):
             for proto in ("tcp", "udp"):
@@ -924,9 +935,13 @@ def ruleset(conf, plan, ifaces):
             t.append("\t\ttcp dport @%s_block_tcp drop" % p)
             t.append("\t\tudp dport @%s_block_udp drop" % p)
             if p in discovery:
-                t.append("\t\t# the answers to this PC's own discovery and name questions (WS-Discovery, NetBIOS, LLMNR, mDNS, SSDP)")
+                t.append("\t\t# the answers to this PC's own discovery questions (WS-Discovery, SSDP)")
                 t.append("\t\tip daddr . udp dport @discovery_reply4 accept")
                 t.append("\t\tip6 daddr . udp dport @discovery_reply6 accept")
+            if p in names:
+                t.append("\t\t# the answers to this PC's own name lookups (LLMNR, mDNS, NetBIOS)")
+                t.append("\t\tip daddr . udp dport @name_reply4 accept")
+                t.append("\t\tip6 daddr . udp dport @name_reply6 accept")
             t.append("\t\ttcp dport @%s_allow_tcp accept" % p)
             t.append("\t\tudp dport @%s_allow_udp accept" % p)
             if setting(conf, p, "DefaultInboundAction") == 0:
