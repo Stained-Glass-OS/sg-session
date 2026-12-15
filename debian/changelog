@@ -1,3 +1,30 @@
+sg-session (0.1.0-337) unstable; urgency=medium
+
+  * Stained Glass Firewall: programs' own firewall rules, Windows style
+    (ledger i1480, David 2026-12-14). Wine files the rules INetFwPolicy2 and
+    netsh advfirewall store under ControlSet001 (its CurrentControlSet is a
+    link key); sg-firewall read only the CurrentControlSet spelling, so a
+    rule was in force only until wineserver wrote system.reg (~30 s) and
+    then vanished -- installers' rules (UltraVNC's, Xtreme Download
+    Manager's) never held. Both spellings are read, for the rules and for
+    the FirewallPolicy settings; adding, disabling, removing and per-network
+    rules now stay in force (with wine-sg 10.0-1329's netsh "set rule").
+    A program that is not elevated still cannot change them (the key
+    refuses it). test/firewall-test.py (Wine's ControlSet001 file; mutant
+    FW_CCS_ONLY); wine-sg's test/fwrulesusers-gate.sh (QA VM).
+  * Packet capture for elevated programs only, as Npcap's administrators-
+    only mode (ledger i1517, David 2026-12-14: "match Npcap's admin only"):
+    sg-netcap (libexec, cap_net_raw set by the postinst) streams an
+    interface's packets for the SYSTEM account and refuses every other
+    account before anything else; wine-sg 10.0-1329's wpcap starts it for
+    an elevated program's capture. No user, and neither wine nor wineserver,
+    gets the capability or a pcap group. test/netcap-test.sh (lint;
+    refusals, mutant SG_MUTANT_NETCAP_ANYONE); wine-sg's test/netcap-gate.sh
+    (QA VM: Wireshark's way of opening an adapter, elevated captures,
+    alice and bob refused in Npcap's words).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 16:35:14 -0800
+
 sg-session (0.1.0-336) unstable; urgency=medium
 
   * PowerShell's storage cmdlets (ledger i1501; with wine-sg 10.0-1328's

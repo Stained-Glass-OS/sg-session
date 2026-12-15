@@ -2655,3 +2655,37 @@ PowerShell 7's CIM cmdlets need Windows' native MI layer, which is not there
 (Get-CimInstance: "The type initializer for ...ApplicationMethods threw").
 WbemScripting returns a uint32 0xffffffff as -1: ConvertTo-SGUInt32.
 Gates: test/psmodules-test.sh (lint), wine-sg test/storageps-gate.sh (QA VM).
+
+## Packet capture: sg-netcap (i1517)
+
+David 2026-12-14: "match Npcap's admin only" -- Npcap's "Restrict Npcap driver's access
+to Administrators only": elevated programs capture, everyone else is refused. On Linux an
+AF_PACKET socket takes CAP_NET_RAW, which no account has (nor wine, nor wineserver, nor a
+pcap group). `capture/sg-netcap.c` (libexec, file capability `cap_net_raw+ep`, set by the
+postinst at every configure) does one thing for the SYSTEM account only -- it refuses any
+uid but sgsystem's before anything else:
+- `capture IFACE SNAPLEN PROMISC`: stdout must be a socket or a pipe; writes a pcap stream
+  (header: Ethernet, or raw IP for an interface without a link layer), then the interface's
+  packets, until the reader goes away (it also polls stdout for POLLHUP, so a capture ends
+  without traffic); PROMISC 1 is PACKET_MR_PROMISC (the kernel undoes it at close; no
+  CAP_NET_ADMIN needed);
+- `list`: the interfaces one may capture on.
+wine-sg 8464 (wpcap's unix side): when libpcap is refused, an elevated program's capture is
+started through sg-netcap and read as a savefile; anyone else gets Npcap's "Error opening
+adapter: Access is denied." Live views (Wireshark, tshark reading dumpcap's growing file) also
+needed wine-sg 8465 (msvcrt: binary-mode EOF is not sticky).
+Gates: `test/netcap-test.sh` (lint; refusals, mutant SG_MUTANT_NETCAP_ANYONE), wine-sg's
+`test/netcap-gate.sh` (QA VM).
+
+## Programs' own firewall rules (i1480)
+
+David 2026-12-14: "Windows style". Rules elevated programs add with INetFwPolicy2 / netsh
+advfirewall (wine-sg 0792, 1501, 1502, 8463 `set rule`) are filed by Wine under
+`System\ControlSet001\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules` --
+Wine's CurrentControlSet is a link key -- and sg-firewall read only the CurrentControlSet
+spelling, so a rule was in force only while pushed and vanished when wineserver wrote
+system.reg (~30 s). Both spellings are read now (CONTROL_SETS), for the rules and the
+FirewallPolicy profile settings. A standard user, or an administrator who has not elevated,
+cannot add, change or remove one: the key's descriptor refuses them (netsh: "requires
+elevation"; INetFwRules: E_ACCESSDENIED). Gates: firewall-test.py (Wine's ControlSet001 file;
+mutant FW_CCS_ONLY), wine-sg's `test/fwrulesusers-gate.sh` (QA VM) and `test/fwnetsh-gate.sh`.

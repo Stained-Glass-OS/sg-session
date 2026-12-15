@@ -327,7 +327,15 @@ class Locked:
 
 # --- rules programs stored in the registry (INetFwPolicy2, netsh) ----------------
 
-RULES_KEY = "[system\\\\currentcontrolset\\\\services\\\\sharedaccess\\\\parameters\\\\firewallpolicy\\\\firewallrules]"
+# Wine keeps CurrentControlSet as a link to ControlSet001 (system.reg: "#link" and a
+# SymbolicLinkValue): what programs store under CurrentControlSet is written to the file under
+# ControlSet001. Reading only the CurrentControlSet spelling, the firewall saw a program's rules
+# and settings only while they were pushed, and lost them the moment wineserver wrote the file
+# (ledger i1480). Both spellings are read; the link's target is the real one.
+CONTROL_SETS = ("system\\\\currentcontrolset", "system\\\\controlset001")
+RULES_KEYS = tuple("[" + cs + "\\\\services\\\\sharedaccess\\\\parameters\\\\firewallpolicy\\\\firewallrules]"
+                   for cs in CONTROL_SETS)
+RULES_KEY = RULES_KEYS[0]
 
 
 def reg_unescape(s):
@@ -374,7 +382,7 @@ def read_registry_rules(path=None):
         inside = False
         for line in f:
             if line.startswith("["):
-                inside = line.split("]")[0].lower() + "]" == RULES_KEY
+                inside = line.split("]")[0].lower() + "]" in RULES_KEYS
                 continue
             if not inside:
                 continue
@@ -388,7 +396,9 @@ def read_registry_rules(path=None):
 # programs set them (INetFwPolicy2: BlockAllInboundTraffic,
 # DefaultInboundAction, NotificationsDisabled, the ICMP settings):
 # FirewallPolicy\{DomainProfile,StandardProfile,PublicProfile}.
-POLICY_KEY = "[system\\\\currentcontrolset\\\\services\\\\sharedaccess\\\\parameters\\\\firewallpolicy\\\\"
+POLICY_KEYS = tuple("[" + cs + "\\\\services\\\\sharedaccess\\\\parameters\\\\firewallpolicy\\\\"
+                    for cs in CONTROL_SETS)
+POLICY_KEY = POLICY_KEYS[0]
 POLICY_PROFILES = {"domainprofile": "domain", "standardprofile": "private", "publicprofile": "public"}
 SETTINGS = ("DoNotAllowExceptions", "DefaultInboundAction", "DisableNotifications", "AllowInboundEchoRequest",
             "DisableUnicastResponsesToMulticastBroadcast")
@@ -408,8 +418,9 @@ def read_registry_settings(path=None):
             if line.startswith("["):
                 key = line.split("]")[0].lower()
                 cur = None
-                if key.startswith(POLICY_KEY):
-                    parts = key[len(POLICY_KEY):].split("\\\\")
+                pk = next((k for k in POLICY_KEYS if key.startswith(k)), None)
+                if pk:
+                    parts = key[len(pk):].split("\\\\")
                     if parts[0] in POLICY_PROFILES and (len(parts) == 1 or parts[1:] == ["icmpsettings"]):
                         cur = POLICY_PROFILES[parts[0]]
                 continue

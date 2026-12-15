@@ -159,6 +159,20 @@ case "$1" in
                 echo "sg-session: could not give sg-diskio its capabilities; disks will not be readable from Windows programs" >&2
             fi
         fi
+        # Packet capture for elevated programs only, as Npcap's "Restrict Npcap
+        # driver's access to Administrators only" (Wireshark; David 2026-12-14,
+        # i1517): sg-netcap holds cap_net_raw and captures only for the SYSTEM
+        # account (elevated programs run as SYSTEM; wine-sg's wpcap asks it);
+        # it refuses any other uid before anything else. No user, and neither
+        # wine nor wineserver, gets the capability or a pcap group.
+        _netcap=/usr/libexec/stained-glass/sg-netcap
+        if [ -f "$_netcap" ]; then
+            chown root:root "$_netcap"
+            chmod 0755 "$_netcap"
+            if ! setcap cap_net_raw+ep "$_netcap" 2>/dev/null; then
+                echo "sg-session: could not give sg-netcap its capability; elevated programs will not capture packets" >&2
+            fi
+        fi
 
         # ...and a device plugged in already takes the rules now, not at
         # its next plugging in (an Ambir scanner on the desk, 1dcc)

@@ -72,6 +72,9 @@ MUTANTS = {
     # programs' "no unicast responses" ignored for name lookups
     "FW_NAME_IGNORES_SETTING": ('return [p for p in PROFILES if not setting(conf, p, "DisableUnicastResponsesToMulticastBroadcast")]',
                                 'return list(PROFILES)'),
+    # the registry's rules read only under the CurrentControlSet spelling, which Wine never writes (i1480)
+    "FW_CCS_ONLY": ('CONTROL_SETS = ("system\\\\\\\\currentcontrolset", "system\\\\\\\\controlset001")',
+                    'CONTROL_SETS = ("system\\\\\\\\currentcontrolset",)'),
     # a new network is Private
     "FW_NEW_NETWORK_PRIVATE": ('cat = conf.networks.get(uuid_, ["public"])[0]', 'cat = conf.networks.get(uuid_, ["private"])[0]'),
 }
@@ -213,6 +216,31 @@ def run_checks(fw, t):
     check(fw.rule_from_registry("{OUT}", rr["{OUT}"]) is None, "an outbound rule is not ours")
     off = fw.rule_from_registry("{OFF}", rr["{OFF}"])
     check(off and not off.enabled and off.name == "Caf\u00e9 off", "an inactive rule is off; \\x escapes decode")
+    # what Wine really writes (i1480): CurrentControlSet is a link, the rules are filed under
+    # ControlSet001 -- an elevated program's rule (netsh: Profile=Private), a disabled one, one for
+    # two kinds of network, and its settings
+    wine = os.path.join(t, "system-cs001.reg")
+    with open(wine, "w") as f:
+        f.write("WINE REGISTRY Version 2\n\n"
+                "[System\\\\CurrentControlSet] 1797226253\n#time=1dd8b8c493954b4\n#link\n"
+                '"SymbolicLinkValue"=hex(6):5c,00,52,00\n\n'
+                "[System\\\\ControlSet001\\\\Services\\\\SharedAccess\\\\Parameters\\\\FirewallPolicy\\\\FirewallRules] 1797291637\n"
+                '"RdpnetTest"="v2.30|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|LPort=8123|Name=RdpnetTest|"\n'
+                '"Off"="v2.30|Action=Allow|Active=FALSE|Dir=In|Protocol=6|LPort=8124|Name=Off|"\n'
+                '"Two"="v2.30|Action=Block|Active=TRUE|Dir=In|Protocol=17|Profile=Domain|Profile=Public|LPort=8125|Name=Two|"\n\n'
+                "[System\\\\ControlSet001\\\\Services\\\\SharedAccess\\\\Parameters\\\\FirewallPolicy\\\\PublicProfile] 1\n"
+                '"DoNotAllowExceptions"=dword:00000001\n')
+    wr = fw.read_registry_rules(wine)
+    check(set(wr) == {"RdpnetTest", "Off", "Two"}, "Wine's file: the rules filed under ControlSet001 are read (i1480)")
+    rt = fw.rule_from_registry("RdpnetTest", wr.get("RdpnetTest", ""))
+    two = fw.rule_from_registry("Two", wr.get("Two", ""))
+    off2 = fw.rule_from_registry("Off", wr.get("Off", ""))
+    check(rt and rt.enabled and rt.profiles == {"private"} and rt.ports == [(8123, 8123)] and rt.proto == "tcp"
+          and two and two.action == "block" and two.profiles == {"domain", "public"}
+          and off2 and not off2.enabled,
+          "...with their networks (Private only; Domain and Public), action, and a disabled one off")
+    check(fw.read_registry_settings(wine) == {"public": {"DoNotAllowExceptions": 1}},
+          "Wine's file: the settings filed under ControlSet001 are read too")
     # a rule pushed now (before wineserver writes the file) is in force; an older push is not
     os.makedirs(os.path.join(t, "state"), exist_ok=True)
     past = os.stat(reg).st_mtime - 100
