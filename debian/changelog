@@ -1,3 +1,28 @@
+sg-session (0.1.0-341) unstable; urgency=medium
+
+  * The login and lock screens' power button offers Sleep (GitHub #48): the
+    menu is Sleep, Shut down, Restart, as Windows' sign-in and lock screens
+    have it (Hibernate after Sleep when the machine can, as Start shows it).
+    Sleep goes the way Start's does -- sg-settingsctl sleep suspend, which
+    asks logind (nothing to lock first: this is the lock screen, or no one
+    is signed in) -- and is shown only when logind says this account may
+    ("challenge" counts as no) and machine policy does not hide it
+    (ShowSleepOption / ShowHibernateOption = 0 under
+    HKLM\Software\Policies\Microsoft\Windows\Explorer or
+    ...\Explorer\FlyoutMenuSettings). polkit (50-stained-glass-power.rules)
+    lets the login and lock screens' accounts suspend and hibernate, as it
+    already lets them shut down; anyone else is left to logind's defaults.
+    The lock screen runs with root's USER, so its profile's Temp folder does
+    not exist: the answer file falls back to the Windows Temp folder.
+    QA VM: locked, power button, Sleep -- the VM suspended (S3) and woke to
+    the lock screen. test/greeter-sleep-test.sh (make test-greeter-sleep):
+    the rule under node as polkitd runs it, and the greeter on Xvfb with a
+    stand-in sg-settingsctl (the menu, Sleep runs `sleep suspend`, the
+    policy hides it, "challenge" hides it); mutants GREETER_NO_SLEEP and
+    NO_SCREEN_SLEEP fail it.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 15 Dec 2026 14:08:21 -0800
+
 sg-session (0.1.0-340) unstable; urgency=medium
 
   * Remote Desktop: a refused sign-in tells the client why, as a Windows

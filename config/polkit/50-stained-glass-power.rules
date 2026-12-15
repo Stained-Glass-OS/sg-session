@@ -1,4 +1,4 @@
-// Stained Glass OS -- who may shut down and restart (sg-session).
+// Stained Glass OS -- who may shut down, restart and sleep (sg-session).
 //
 // As on a Windows workstation, anyone signed in at the PC may shut it down or
 // restart it (Start's power menu, ExitWindowsEx: sg-settingsctl shutdown).
@@ -8,6 +8,13 @@
 // to ask it. Remote and inactive sessions are left to logind's defaults, and
 // machine policy (NoClose) is enforced by the shell before it asks.
 polkit.addRule(function(action, subject) {
+    // Sleep and Hibernate: the login and lock screens' power button offers
+    // them, as Windows' does (GitHub #48); for a signed-in person logind's
+    // own defaults already allow them (Start's Sleep)
+    var sleep = ["org.freedesktop.login1.suspend", "org.freedesktop.login1.suspend-multiple-sessions",
+                 "org.freedesktop.login1.hibernate", "org.freedesktop.login1.hibernate-multiple-sessions"];
+    if (sleep.indexOf(action.id) >= 0)
+        return (subject.user == "sggreet" || subject.user == "sgsystem") ? polkit.Result.YES : polkit.Result.NOT_HANDLED;
     var ids = ["org.freedesktop.login1.power-off", "org.freedesktop.login1.power-off-multiple-sessions",
                "org.freedesktop.login1.reboot", "org.freedesktop.login1.reboot-multiple-sessions",
                // systemctl --no-wall: the console shows the shutdown splash, not a broadcast

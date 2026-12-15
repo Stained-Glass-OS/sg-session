@@ -52,6 +52,8 @@
 #define ID_SAS_CANCEL  113
 #define ID_SHUTDOWN 201
 #define ID_RESTART  202
+#define ID_SLEEP    203
+#define ID_HIBERNATE 204
 
 static HANDLE g_in, g_out;
 static HWND g_user, g_secret, g_submit, g_status, g_prompt, g_power;
@@ -581,22 +583,163 @@ static DWORD WINAPI reader_thread( void *arg )
     return 0;
 }
 
-/* The power button: shutting down or restarting needs no sign-in, as on
- * Windows. ExitWindowsEx hands it to logind (wine-sg 0241); polkit allows it
- * for the login and lock screens' accounts. */
+/* ---- Sleep and Hibernate ----------------------------------------------------
+ * As Start's power menu does (sg-shell sg-start.c): sg-session's sg-settingsctl
+ * (SG_SETTINGSCTL names another, the gate's stand-in) asks logind -- `sleep-caps`
+ * whether this account may suspend or hibernate ("challenge" counts as no: no
+ * one could answer a password prompt here), `sleep suspend|hibernate` does it
+ * (nothing to lock first: this is the lock screen, or no one is signed in).
+ * polkit lets the login and lock screens' accounts sleep the machine, as it
+ * lets them shut it down (50-stained-glass-power.rules). A Windows program gets
+ * no pipe to a native one, so the answer comes back in a file. The
+ * capabilities are asked at start-up and after every power menu, on a thread,
+ * so the menu never waits for them. */
+static volatile LONG g_can_suspend, g_can_hibernate, g_caps_busy;
+
+static char *power_ctl( const char *args, DWORD timeout_ms )
+{
+    static LONG seq;
+    char *(CDECL *to_unix)( const WCHAR * ) =
+        (void *)GetProcAddress( GetModuleHandleA( "kernel32.dll" ), "wine_get_unix_file_name" );
+    char tool[MAX_PATH] = "/usr/bin/sg-settingsctl", dir[MAX_PATH], dos[MAX_PATH], cmd[1024], *unix_out, *p, *text = NULL;
+    WCHAR wdos[MAX_PATH];
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    DWORD waited = 0;
+    HANDLE h;
+
+    /* (into a buffer of its own: Wine's GetEnvironmentVariableA empties the buffer when the
+     * variable is not set) */
+    if (GetEnvironmentVariableA( "SG_SETTINGSCTL", dir, MAX_PATH ) && dir[0]) lstrcpynA( tool, dir, MAX_PATH );
+    if (!to_unix || !GetTempPathA( MAX_PATH, dir )) return NULL;
+    _snprintf( dos, MAX_PATH, "%ssg-greeter-%lu-%ld.txt", dir, GetCurrentProcessId(), InterlockedIncrement( &seq ) );
+    dos[MAX_PATH - 1] = 0;
+    h = CreateFileA( dos, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );   /* so it has a Unix name */
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        /* the lock screen is started with root's USER, so its profile's Temp (C:\users\root\...)
+         * does not exist: the Windows directory's, which the lock screen's account owns */
+        GetWindowsDirectoryA( dir, MAX_PATH - 64 );
+        _snprintf( dos, MAX_PATH, "%s\\Temp\\sg-greeter-%lu-%ld.txt", dir, GetCurrentProcessId(), InterlockedIncrement( &seq ) );
+        dos[MAX_PATH - 1] = 0;
+        h = CreateFileA( dos, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL );
+    }
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    CloseHandle( h );
+    MultiByteToWideChar( CP_ACP, 0, dos, -1, wdos, MAX_PATH );
+    unix_out = to_unix( wdos );
+    DeleteFileA( dos );
+    if (!unix_out) return NULL;
+    _snprintf( cmd, sizeof(cmd), "\\\\?\\unix%s %s --out %s", tool, args, unix_out );
+    cmd[sizeof(cmd) - 1] = 0;
+    HeapFree( GetProcessHeap(), 0, unix_out );
+    for (p = cmd + 8; *p && *p != ' '; p++) if (*p == '/') *p = '\\';
+    if (!CreateProcessA( NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi )) return NULL;
+    CloseHandle( pi.hThread );
+    CloseHandle( pi.hProcess );
+    while (GetFileAttributesA( dos ) == INVALID_FILE_ATTRIBUTES && waited < timeout_ms) { Sleep( 50 ); waited += 50; }
+    h = CreateFileA( dos, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL );
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        DWORD size = GetFileSize( h, NULL ), got = 0;
+        if (size < 65536 && (text = malloc( size + 1 ))) { ReadFile( h, text, size, &got, NULL ); text[got] = 0; }
+        CloseHandle( h );
+        DeleteFileA( dos );
+    }
+    return text;
+}
+
+static BOOL cap_yes( const char *text, const char *line )
+{
+    const char *p = text ? strstr( text, line ) : NULL;
+    return p && (p[strlen( line )] == '\n' || p[strlen( line )] == '\r');
+}
+
+static DWORD WINAPI caps_thread( void *arg )
+{
+    char *text = power_ctl( "sleep-caps", 20000 );
+    (void)arg;
+    InterlockedExchange( &g_can_suspend, cap_yes( text, "CAN suspend yes" ) );
+    InterlockedExchange( &g_can_hibernate, cap_yes( text, "CAN hibernate yes" ) );
+    free( text );
+    InterlockedExchange( &g_caps_busy, 0 );
+    return 0;
+}
+
+static void refresh_sleep_caps( void )
+{
+    HANDLE t;
+    if (InterlockedCompareExchange( &g_caps_busy, 1, 0 )) return;
+    if ((t = CreateThread( NULL, 0, caps_thread, NULL, 0, NULL ))) CloseHandle( t );
+    else InterlockedExchange( &g_caps_busy, 0 );
+}
+
+static DWORD WINAPI sleep_thread( void *arg )
+{
+    free( power_ctl( arg, 60000 ) );
+    return 0;
+}
+
+/* Machine policy that takes Sleep or Hibernate off the power menus: Group
+ * Policy's "Show sleep in the power options menu" (Policies\Microsoft\Windows\
+ * Explorer) and Power Options' "Show in Power menu" (Explorer\FlyoutMenuSettings),
+ * a DWORD 0 in either. Missing means shown. */
+static BOOL policy_shows( const char *value )
+{
+    static const char *keys[] = { "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings" };
+    int i;
+    for (i = 0; i < 2; i++)
+    {
+        DWORD v = 1, size = sizeof(v);
+        if (!RegGetValueA( HKEY_LOCAL_MACHINE, keys[i], value, RRF_RT_REG_DWORD, NULL, &v, &size ) && !v)
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/* SG_GREETER_DUMP=<file>: the power menu's items, for the gate */
+static void dump_menu( HMENU menu )
+{
+    char path[MAX_PATH], text[64];
+    FILE *f;
+    int i, n = GetMenuItemCount( menu );
+    if (!GetEnvironmentVariableA( "SG_GREETER_DUMP", path, MAX_PATH ) || !(f = fopen( path, "a" ))) return;
+    fputs( "power:", f );
+    for (i = 0; i < n; i++) { text[0] = 0; GetMenuStringA( menu, i, text, sizeof(text), MF_BYPOSITION ); fprintf( f, " [%s]", text ); }
+    fputs( "\n", f );
+    fclose( f );
+}
+
+/* The power button: Sleep, Shut down, Restart, as Windows' sign-in and lock
+ * screens have them (GitHub #48: there was no Sleep) -- none of them needs a
+ * sign-in. ExitWindowsEx hands shutting down to logind (wine-sg 0241); polkit
+ * allows it for the login and lock screens' accounts. */
 static void power_menu( HWND hwnd )
 {
     HMENU menu = CreatePopupMenu();
     RECT r;
     int cmd;
 
+#ifndef SG_MUTANT_GREETER_NO_SLEEP
+    if (g_can_suspend && policy_shows( "ShowSleepOption" )) AppendMenuA( menu, MF_STRING, ID_SLEEP, "Sleep" );
+    if (g_can_hibernate && policy_shows( "ShowHibernateOption" )) AppendMenuA( menu, MF_STRING, ID_HIBERNATE, "Hibernate" );
+#endif
     AppendMenuA( menu, MF_STRING, ID_SHUTDOWN, "Shut down" );
     AppendMenuA( menu, MF_STRING, ID_RESTART, "Restart" );
+    dump_menu( menu );
     GetWindowRect( g_power, &r );
     cmd = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_NONOTIFY,
                           r.right, r.top - 4, 0, hwnd, NULL );
     DestroyMenu( menu );
-    if (cmd == ID_SHUTDOWN || cmd == ID_RESTART)
+    refresh_sleep_caps();   /* for the next time: a lid, a dock, a policy may change them */
+    if (cmd == ID_SLEEP || cmd == ID_HIBERNATE)
+    {
+        HANDLE t = CreateThread( NULL, 0, sleep_thread,
+                                 (void *)(cmd == ID_HIBERNATE ? "sleep hibernate" : "sleep suspend"), 0, NULL );
+        if (t) CloseHandle( t );
+    }
+    else if (cmd == ID_SHUTDOWN || cmd == ID_RESTART)
     {
         set_status( cmd == ID_RESTART ? "Restarting..." : "Shutting down...", FALSE );
         UpdateWindow( hwnd );
@@ -902,6 +1045,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
         ShowWindow( hwnd, SW_SHOW );
         UpdateWindow( hwnd );
         SetTimer( hwnd, 1, 1000, NULL );   /* fit_screen */
+        refresh_sleep_caps();
         SetFocus( GetDlgItem( hwnd, ID_SAS_LOCK ) );
         CloseHandle( CreateThread( NULL, 0, reader_thread, hwnd, 0, NULL ) );
         send_line( "HELLO" );
@@ -984,6 +1128,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     ShowWindow( hwnd, SW_SHOW );
     UpdateWindow( hwnd );
     SetTimer( hwnd, 1, 1000, NULL );
+    refresh_sleep_caps();
     want_focus( g_user );
     if (g_curtain) SetFocus( hwnd );
     CloseHandle( CreateThread( NULL, 0, reader_thread, hwnd, 0, NULL ) );

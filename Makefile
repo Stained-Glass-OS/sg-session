@@ -583,7 +583,7 @@ lint:
 		echo "shellcheck not installed; skipping (advisory)"; \
 	fi
 
-test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit test-elevate-image test-elevate-prefix test-elevate-doc
+test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit test-greeter-sleep test-elevate-image test-elevate-prefix test-elevate-doc
 
 # The session's polkit agent and the broker's polkit path, on a private bus
 # with a stand-in polkitd: pkexec's request through the consent (mutants: the
@@ -913,6 +913,11 @@ test-elevate-look:
 .PHONY: test-greeter-fit
 test-greeter-fit:
 	@sh test/greeter-fit-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+
+# The login and lock screens' power button: Sleep, Shut down, Restart (GitHub #48), polkit's rule
+.PHONY: test-greeter-sleep
+test-greeter-sleep:
+	@sh test/greeter-sleep-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 
 .PHONY: test-greeter-clock
 test-greeter-clock:
