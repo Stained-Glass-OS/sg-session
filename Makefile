@@ -172,6 +172,10 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	@# What sg-elevate can do, for Wine's ShellExecuteEx (wine-sg 0625: --ready).
 	install -d $(DESTDIR)$(PREFIX)/share/stained-glass
 	install -m 0644 config/sg-elevate.features $(DESTDIR)$(PREFIX)/share/stained-glass/sg-elevate.features
+	@# Our PowerShell modules (Storage: Get-Disk, Get-Partition, Get-Volume, Get-PhysicalDisk,
+	@# Get-StorageReliabilityCounter); sg-prefix-init links them into the prefix.
+	install -d $(SHAREDIR)/powershell/Modules/Storage
+	install -m 0644 powershell/Modules/Storage/Storage.psd1 powershell/Modules/Storage/Storage.psm1 $(SHAREDIR)/powershell/Modules/Storage/
 	@if [ -f build/sg-procmem-probe.exe ]; then \
 	    install -m 0755 build/sg-procmem-probe.exe $(DESTDIR)$(PREFIX)/libexec/stained-glass/; \
 	fi
@@ -535,6 +539,8 @@ lint:
 	@! sh test/procagent-supervise-test.sh --mutant >/dev/null 2>&1
 	@# sg-diskio: SYSTEM only, read-only, a fixed list (raw disks and SMART, i1439)
 	@sh test/diskio-test.sh >/dev/null || { sh test/diskio-test.sh | grep FAIL; exit 1; }
+	@sh test/psmodules-test.sh >/dev/null || { sh test/psmodules-test.sh | grep FAIL; exit 1; }
+	@! sh test/psmodules-test.sh --mutant >/dev/null 2>&1
 	@! sh test/diskio-test.sh --mutant >/dev/null 2>&1
 	@sh test/grub-bios-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 	@for m in NO_FALLBACK NO_COUNT; do ! sh test/grub-bios-test.sh --mutant $$m >/dev/null 2>&1 || { echo "grub-bios-test: mutant $$m passed"; exit 1; }; done

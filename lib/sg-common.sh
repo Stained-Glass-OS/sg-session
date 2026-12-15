@@ -1261,6 +1261,38 @@ sg_dotnet_support() {
     return 0
 }
 
+# PowerShell modules of ours (Storage: Get-Disk, Get-Partition, Get-Volume,
+# Get-PhysicalDisk, Get-StorageReliabilityCounter over wine-sg's
+# root\Microsoft\Windows\Storage classes) are PowerShell 7's all-users
+# modules, C:\Program Files\PowerShell\Modules\NAME: a link to this package's
+# copy, so an update reaches them. A module of that name someone installed
+# there (a folder, not our link) is theirs and left alone.
+#   sg_powershell_modules DRIVE_C [SOURCE]
+sg_powershell_modules() {
+    _c=$1
+    _src=${2:-/usr/share/stained-glass/powershell/Modules}
+    [ -n "${SG_MUTANT_NO_PSMODULES:-}" ] && return 0
+    [ -d "$_src" ] || return 0
+    _dst="$_c/Program Files/PowerShell/Modules"
+    if [ ! -d "$_dst" ]; then
+        # as Program Files itself is owned (the SYSTEM account's, the Windows group's)
+        mkdir -p "$_dst" 2>/dev/null || return 0
+        chown --reference="$_c/Program Files" "$_c/Program Files/PowerShell" "$_dst" 2>/dev/null || :
+    fi
+    for _m in "$_src"/*; do
+        [ -d "$_m" ] || continue
+        _n=$(basename "$_m")
+        if [ -L "$_dst/$_n" ]; then
+            [ "$(readlink "$_dst/$_n")" = "$_m" ] && continue
+            rm -f "$_dst/$_n"
+        elif [ -e "$_dst/$_n" ]; then
+            continue
+        fi
+        ln -s "$_m" "$_dst/$_n" 2>/dev/null || :
+    done
+    return 0
+}
+
 # Wine Mono's support MSI (winemono-support.msi: the .NET Framework's
 # registry -- NDP\v2.0/v3.0/v3.5/v4, .NETFramework\AssemblyFolders -- and its
 # files in windows\Microsoft.NET) is installed into a prefix once: Wine runs

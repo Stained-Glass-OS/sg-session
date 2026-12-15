@@ -1,3 +1,23 @@
+sg-session (0.1.0-336) unstable; urgency=medium
+
+  * PowerShell's storage cmdlets (ledger i1501; with wine-sg 10.0-1328's
+    storage classes): a Storage module of our own
+    (powershell/Modules/Storage, /usr/share/stained-glass/powershell) --
+    Get-Disk, Get-Partition, Get-Volume, Get-PhysicalDisk and
+    Get-StorageReliabilityCounter with Windows' parameters, pipelines (Get-Disk
+    | Get-Partition, Get-Partition -DriveLetter C | Get-Volume,
+    Get-PhysicalDisk | Get-StorageReliabilityCounter), enum values
+    (HealthStatus, BusType, MediaType, PartitionStyle, DriveType) and
+    default columns, over WMI's root\Microsoft\Windows\Storage through
+    WbemScripting. A standard user gets the disks and partitions and
+    PermissionDenied for the reliability counters, as on Windows.
+    sg-prefix-init links it into C:\Program Files\PowerShell\Modules
+    (sg_powershell_modules: a module someone installed there under that
+    name is left alone). test/psmodules-test.sh (lint, mutant caught);
+    wine-sg's test/storageps-gate.sh runs the cmdlets in the QA VM.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 16:09:18 -0800
+
 sg-session (0.1.0-335) unstable; urgency=medium
 
   * Raw disk access for elevated programs, batch 3 (ledger i1490, i1493;

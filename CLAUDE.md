@@ -2641,3 +2641,17 @@ replaces the file, so every configure does it again). No disk node's
 permissions change.
 Gates: `test/diskio-test.sh` (lint; refusals, mutant SG_MUTANT_DISKIO_ANYONE),
 wine-sg's `test/rawdisk-gate.sh` (QA VM with an AHCI SATA and an NVMe disk).
+
+## PowerShell's storage cmdlets: powershell/Modules/Storage (i1501)
+
+Get-Disk, Get-Partition, Get-Volume, Get-PhysicalDisk and
+Get-StorageReliabilityCounter are our own script module (Storage.psd1/.psm1,
+installed to /usr/share/stained-glass/powershell/Modules, linked into the
+prefix's C:\Program Files\PowerShell\Modules by sg-prefix-init's
+`sg_powershell_modules`). They read wine-sg's root\Microsoft\Windows\Storage
+classes (MSFT_Disk, MSFT_Partition, MSFT_Volume, MSFT_PhysicalDisk,
+MSFT_StorageReliabilityCounter; wine-sg 8436/8437) through WbemScripting COM:
+PowerShell 7's CIM cmdlets need Windows' native MI layer, which is not there
+(Get-CimInstance: "The type initializer for ...ApplicationMethods threw").
+WbemScripting returns a uint32 0xffffffff as -1: ConvertTo-SGUInt32.
+Gates: test/psmodules-test.sh (lint), wine-sg test/storageps-gate.sh (QA VM).
