@@ -1,3 +1,15 @@
+sg-session (0.1.0-339) unstable; urgency=medium
+
+  * PowerShell's Storage module (Get-Disk, Get-Partition, Get-Volume,
+    Get-PhysicalDisk, Get-StorageReliabilityCounter) reads its classes
+    through CIM now, as Windows' does -- wine-sg 10.0-1330's own MI layer
+    (ledger i1502) -- and through WbemScripting only where there is no CIM
+    layer. CIM holds no WMI object in the session afterwards; WbemScripting
+    objects live until .NET collects them, and wbemprox locks a table to
+    the thread holding one. Gate wine-sg test/storageps-gate.sh (QA VM).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 17:01:58 -0800
+
 sg-session (0.1.0-338) unstable; urgency=medium
 
   * test/netcap-test.sh: every run of sg-netcap has a 10 s timeout. Run as

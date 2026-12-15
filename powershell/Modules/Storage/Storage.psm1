@@ -2,7 +2,8 @@
 # Get-StorageReliabilityCounter, as Windows' Storage module has them, over
 # WMI's root\Microsoft\Windows\Storage (MSFT_Disk, MSFT_Partition,
 # MSFT_Volume, MSFT_PhysicalDisk, MSFT_StorageReliabilityCounter) -- through
-# WbemScripting, which works where CIM's native layer does not. What a disk
+# CIM (wine-sg's mi.dll), as Windows' module does; WbemScripting where there is
+# no CIM layer (a wine-sg older than mi.dll). What a disk
 # answers anyone (model, size, partitions) is anyone's; its health counters
 # (SMART) are an administrator's, as on Windows. Our own code. AGPL-3.0-or-later.
 
@@ -16,7 +17,19 @@ enum BusType {
 enum MediaType { Unspecified = 0; HDD = 3; SSD = 4; SCM = 5 }
 enum DriveType { Unknown = 0; InvalidRootPath = 1; Removable = 2; Fixed = 3; Remote = 4; CDROM = 5; RAMDisk = 6 }
 
+# CIM where Wine has its MI layer (mi.dll, wine-sg 10.0-1330); asked first,
+# not tried and caught: a caught error still lands in a caller's -ErrorVariable
+$script:SGHasCim = Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'mi.dll')
+
 function Get-SGStorageInstance([string]$Class) {
+    if ($script:SGHasCim) {
+        foreach ($o in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName $Class -ErrorAction Ignore) {
+            $h = [ordered]@{}
+            foreach ($p in $o.CimInstanceProperties) { $h[$p.Name] = $p.Value }
+            $h
+        }
+        return
+    }
     $locator = New-Object -ComObject WbemScripting.SWbemLocator
     $services = $locator.ConnectServer('.', 'root\Microsoft\Windows\Storage')
     foreach ($o in $services.ExecQuery("SELECT * FROM $Class")) {
@@ -26,7 +39,7 @@ function Get-SGStorageInstance([string]$Class) {
     }
 }
 
-# a uint32 WMI value as WbemScripting hands it (a VT_I4: -1 for 0xffffffff)
+# a uint32 WMI value, as CIM hands it or as WbemScripting does (a VT_I4: -1 for 0xffffffff)
 function ConvertTo-SGUInt32($Value) { if ($null -eq $Value) { return [uint32]0 }; [uint32]([int64]$Value -band 0xffffffffL) }
 
 function New-SGStorageObject([System.Collections.IDictionary]$Values, [string]$Class, [string[]]$Display) {

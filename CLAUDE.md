@@ -2650,10 +2650,17 @@ installed to /usr/share/stained-glass/powershell/Modules, linked into the
 prefix's C:\Program Files\PowerShell\Modules by sg-prefix-init's
 `sg_powershell_modules`). They read wine-sg's root\Microsoft\Windows\Storage
 classes (MSFT_Disk, MSFT_Partition, MSFT_Volume, MSFT_PhysicalDisk,
-MSFT_StorageReliabilityCounter; wine-sg 8436/8437) through WbemScripting COM:
-PowerShell 7's CIM cmdlets need Windows' native MI layer, which is not there
-(Get-CimInstance: "The type initializer for ...ApplicationMethods threw").
-WbemScripting returns a uint32 0xffffffff as -1: ConvertTo-SGUInt32.
+MSFT_StorageReliabilityCounter; wine-sg 8436/8437) through Get-CimInstance,
+i.e. wine-sg's own MI layer (dlls/mi, 8438; i1502), as Windows' module reads
+them through CIM. WbemScripting COM is only the fallback for a wine-sg without
+mi.dll (Get-CimInstance then throws "The type initializer for
+...ApplicationMethods threw"); the module checks for system32\mi.dll once
+rather than trying CIM and catching -- a caught error still lands in the
+caller's -ErrorVariable (Get-StorageReliabilityCounter's gate counts them).
+Why CIM first: wbemprox locks a table to the thread holding any object of it,
+and WbemScripting objects in a PowerShell session live until .NET collects
+them -- CIM hands back copies and holds nothing. WbemScripting returns a
+uint32 0xffffffff as -1, hence ConvertTo-SGUInt32 (harmless on CIM's uint32).
 Gates: test/psmodules-test.sh (lint), wine-sg test/storageps-gate.sh (QA VM).
 
 ## Packet capture: sg-netcap (i1517)
