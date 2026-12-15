@@ -21,7 +21,9 @@ cc -O2 -Wall -Wextra -Werror $MUT -DSG_NETCAP_USER="\"sg-netcap-test-nobody\"" -
 RC=0
 run() {   # run BINARY ARGS... -> sets rc, err
     b=$1; shift
-    { "$T/$b" "$@" </dev/null 2>"$T/err"; echo $? > "$T/rc"; } | head -c 64 >/dev/null
+    # timeout: run as root (CI containers), a request that gets past the checks really
+    # captures, and an idle interface would block forever; a killed run (124) is not a refusal.
+    { timeout 10 "$T/$b" "$@" </dev/null 2>"$T/err"; echo $? > "$T/rc"; } | head -c 64 >/dev/null
     rc=$(cat "$T/rc"); err=$(cat "$T/err")
 }
 want() {   # want RC WHY BINARY ARGS...
@@ -45,7 +47,7 @@ want 2 "bad arguments" mine capture lo 65535 2
 want 2 "not a command" mine dump lo
 want 2 "not a command" mine capture lo 65535
 # nowhere to stream to: a file is not a socket or a pipe
-"$T/mine" capture lo 65535 0 </dev/null >"$T/file" 2>"$T/err"; rc=$?
+timeout 10 "$T/mine" capture lo 65535 0 </dev/null >"$T/file" 2>"$T/err"; rc=$?
 [ "$rc" = 2 ] && grep -q "stdout is not a socket or a pipe" "$T/err" && echo "PASS  refused: capture to a file" || { echo "FAIL  capture to a file: exit $rc, $(cat "$T/err")"; RC=1; }
 # a well-formed request gets past the checks: without the capability, the socket fails (exit 1)
 if [ "$(id -u)" != 0 ]; then
