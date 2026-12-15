@@ -103,6 +103,7 @@ typedef struct
 {
     rdpContext base;
     BOOL authenticated;
+    UINT32 refusal;         /* the Set Error Info code a refused logon tells the client (i1518) */
     BOOL activated;
     struct sg_stream *stream;
     HANDLE stream_event;
@@ -767,6 +768,7 @@ static BOOL authenticate( freerdp_peer *peer )
          * refused here; showing it the on-screen login instead, as Windows RDP
          * does, is the compositor's half of ADR 0010. */
         logmsg( "LOGON REFUSED no credential supplied from=%s", peer->hostname );
+        ((sg_peer_context *)peer->context)->refusal = ERRINFO_SERVER_FRESH_CREDENTIALS_REQUIRED;
     }
     else if (domain && domain[0] && strcmp( domain, "." ))
     {
@@ -774,6 +776,7 @@ static BOOL authenticate( freerdp_peer *peer )
          * arrive with Phase 2 (Kerberos NLA); until then, refuse them. */
         logmsg( "LOGON REFUSED domain account %s\\%s not supported yet from=%s",
                 domain, user, peer->hostname );
+        ((sg_peer_context *)peer->context)->refusal = ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES;
     }
     else
     {
@@ -794,6 +797,8 @@ static BOOL authenticate( freerdp_peer *peer )
         ok = ask_monitor( user, pass, peer->hostname, freerdp_settings_get_uint32( settings, FreeRDP_DesktopWidth ),
                           freerdp_settings_get_uint32( settings, FreeRDP_DesktopHeight ), spec, &session, &status );
         logmsg( "LOGON %s user=%s from=%s", ok ? "OK" : "FAIL", user, peer->hostname );
+        /* the password was wrong: the client is told its credentials were not accepted */
+        if (!ok) ctx->refusal = ERRINFO_SERVER_FRESH_CREDENTIALS_REQUIRED;
         if (ok)
         {
             if (session < 0)
@@ -805,6 +810,10 @@ static BOOL authenticate( freerdp_peer *peer )
                         status == SESSION_NO_CONSOLE ? "nobody of that name at the console" :
                         status == SESSION_DECLINED ? "the person at the console did not accept" :
                         "it could not be started" );
+                /* a right password but no remote sign-in for this account (or nobody to view):
+                 * Windows' "not authorized for remote login" */
+                ctx->refusal = (status == SESSION_NOT_ALLOWED || status == SESSION_DECLINED || status == SESSION_NO_CONSOLE)
+                    ? ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES : ERRINFO_SERVER_DENIED_CONNECTION;
                 ok = FALSE;
             }
             else if (!(ctx->stream = sg_stream_new( session, err, sizeof(err) )))
@@ -855,7 +864,35 @@ static BOOL on_post_connect( freerdp_peer *peer )
     rdpSettings *settings = peer->context->settings;
     uint32_t w, h;
 
-    if (!authenticate( peer )) return FALSE;
+    if (!authenticate( peer ))
+    {
+#ifndef SG_MUTANT_RDP_SILENT_REFUSAL
+        /* Tell the client why before the connection closes (Set Error Info PDU), as a Windows
+         * server does: Remote Desktop Connection shows "The logon attempt failed" or "not
+         * authorized for remote login" instead of a lost connection (i1518) */
+        if (ctx->refusal)
+        {
+            freerdp_set_error_info( peer->context->rdp, ctx->refusal );
+            if (!freerdp_send_error_info( peer->context->rdp ))
+                logmsg( "could not tell the client why (Set Error Info) from=%s", peer->hostname );
+            else
+            {
+                /* closing at once can reset the connection under the PDU (what the client sent
+                 * and nobody read), and the client never sees it: wait for the client to read it
+                 * and close its end, a second at most */
+                struct pollfd p = { .fd = peer->sockfd, .events = POLLIN };
+                char sink[512];
+                int waited = 0;
+                while (waited < 1000 && poll( &p, 1, 100 ) >= 0)
+                {
+                    waited += 100;
+                    if ((p.revents & (POLLIN | POLLHUP)) && recv( peer->sockfd, sink, sizeof(sink), MSG_DONTWAIT ) == 0) break;
+                }
+            }
+        }
+#endif
+        return FALSE;
+    }
     if (!require_auth( peer, "PostConnect" ) || !ctx->stream) return FALSE;
     /* The session's size is the desktop's: the server's Demand Active, sent
      * after this, is what the client sizes its window by. */

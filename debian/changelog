@@ -1,3 +1,19 @@
+sg-session (0.1.0-340) unstable; urgency=medium
+
+  * Remote Desktop: a refused sign-in tells the client why, as a Windows
+    server does (Set Error Info before the connection closes). A wrong
+    password or user name, or no credentials, sends "fresh credentials
+    required". An account that may not sign in remotely sends "insufficient
+    privileges". The server then waits up to a second for the client to read
+    the notice, because closing at once could reset the connection under it.
+    With sg-shell 0.1.0-369, Remote Desktop Connection now shows "The logon
+    attempt failed" instead of a lost connection (ledger i1518). Gate
+    sg-rdp-check (make test-rdp; mutant SG_MUTANT_RDP_SILENT_REFUSAL).
+    sg-rdp-check now skips when run as root: as root, the daemon drops
+    privileges to its own account, which a build host does not have.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 14 Dec 2026 22:59:15 -0800
+
 sg-session (0.1.0-339) unstable; urgency=medium
 
   * PowerShell's Storage module (Get-Disk, Get-Partition, Get-Volume,

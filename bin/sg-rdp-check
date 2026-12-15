@@ -35,6 +35,9 @@ trap cleanup EXIT INT TERM
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; RC=1; }
 
+# as root the daemon drops to its own account (SG_RDP_USER, sgrdp), which a build host or a CI
+# container does not have: it would refuse to start, so the gate is skipped there, not failed
+[ "$(id -u)" != 0 ] || { echo "SKIP: run as an ordinary user (as root sg-rdp-authd drops to its own account)"; exit 77; }
 for t in xfreerdp3 Xvfb openssl; do command -v "$t" >/dev/null 2>&1 || { echo "SKIP: $t not installed"; exit 77; }; done
 [ -x "$AUTHD" ] && [ -x "$PAMCHECK" ] || { echo "SKIP: sg-rdp-authd not built"; exit 77; }
 [ -f "$PW" ] && [ -f "$PMDIR/pam_matrix.so" ] || { echo "SKIP: libpam-wrapper not installed"; exit 77; }
@@ -65,7 +68,7 @@ sleep 1
 attempt() {
     _before=$(wc -l < "$WORK/authd.log")
     DISPLAY=":$DPY_N" timeout 25 xfreerdp3 "/v:127.0.0.1:$PORT" "$@" \
-        /sec:tls /cert:ignore /log-level:OFF </dev/null >/dev/null 2>&1
+        /sec:tls /cert:ignore /log-level:ERROR </dev/null >"$WORK/client.log" 2>&1
     sleep 0.5
     tail -n +"$((_before + 1))" "$WORK/authd.log"
 }
@@ -79,6 +82,12 @@ case "$out" in *"LOGON FAIL user=alice"*) pass "a wrong password is refused" ;;
     *) fail "wrong password: $out" ;; esac
 case "$out" in *SESSION*) fail "a refused logon reached the session stage" ;;
     *) pass "a refused logon never reaches the session stage" ;; esac
+# the client is told why (Set Error Info), as a Windows server tells it, so Remote Desktop
+# Connection says "The logon attempt failed" rather than that the connection was lost (i1518;
+# mutant SG_MUTANT_RDP_SILENT_REFUSAL)
+grep -q ERRINFO_SERVER_FRESH_CREDENTIALS_REQUIRED "$WORK/client.log" \
+    && pass "the client is told the credentials were not accepted" \
+    || fail "the client was not told why: $(grep -o 'ERR[A-Z]*_[A-Z_]*' "$WORK/client.log" | sort -u | tr '\n' ' ')"
 
 out=$(attempt /u:mallory /p:x)
 case "$out" in *"LOGON FAIL user=mallory"*) pass "an unknown user is refused, like a wrong password" ;;
@@ -91,6 +100,8 @@ case "$out" in *"LOGON FAIL user=bob"*) pass "a correct password for a disallowe
 out=$(attempt /u:alice /d:CORP /p:correct-horse)
 case "$out" in *"REFUSED domain account"*) pass "a domain account is never matched to a local one" ;;
     *) fail "domain account: $out" ;; esac
+grep -q ERRINFO_SERVER_INSUFFICIENT_PRIVILEGES "$WORK/client.log" \
+    && pass "the client is told the account may not sign in remotely" || fail "domain refusal: the client was not told why: $(grep -o "ERR[A-Z]*_[A-Z_]*" "$WORK/client.log" | sort -u | tr "\\n" " ")"
 
 case "$(cat "$WORK/authd.log")" in *correct-horse*|*bobpass*) fail "a password appeared in the log" ;;
     *) pass "no password appears in the log" ;; esac
