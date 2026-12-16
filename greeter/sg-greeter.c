@@ -103,6 +103,34 @@ static BOOL g_held[256], g_pressed[256];
 static HBITMAP g_bmp_sharp, g_bmp_blur;   /* screen-sized, 32bpp */
 static HBRUSH g_pattern;                  /* g_bmp_blur as a brush, for the statics */
 static int g_sw, g_sh;
+/* The monitors the lock screen's X screen spans, and the main display among them (GitHub #49).
+ * The lock screen's X server is one screen over every monitor (a rootful Xwayland the size of
+ * the whole layout), so it has one monitor of its own; sg-lock-ui writes where each real one is
+ * (SG_LOCK_MONITORS: "x y w h name" lines) and sg-lockd names the user's main display
+ * (SG_LOCK_MAIN). As Windows' LogonUI, the sign-in is on the main display and every display
+ * shows the picture; centred on the whole screen, the password box sat across the seam between
+ * two monitors and the power button below the smaller one's bottom. With none known: the screen. */
+static RECT g_mon[8], g_main;
+/* The screen: Wine's virtual screen, where it starts and its size. Not SM_CXSCREEN: Wine's
+ * displays are the machine's (one wineserver), so the lock screen's Wine had the session's
+ * monitors -- its main display's size and its place on the X screen -- and the lock screen sat
+ * at the main display's size in its corner of the lock screen's own X screen, the rest black
+ * (David 2026-12-15, a monitor that dropped and came back). The virtual screen is the whole
+ * X screen whichever X server's monitors Wine has: the session's span the same layout. */
+static int g_sx, g_sy;
+static void screen_rect( int *x, int *y, int *w, int *h )
+{
+#ifdef SG_MUTANT_GREETER_PRIMARY_SIZE
+    *x = *y = 0; *w = GetSystemMetrics( SM_CXSCREEN ); *h = GetSystemMetrics( SM_CYSCREEN );
+    return;
+#endif
+    *x = GetSystemMetrics( SM_XVIRTUALSCREEN );
+    *y = GetSystemMetrics( SM_YVIRTUALSCREEN );
+    *w = GetSystemMetrics( SM_CXVIRTUALSCREEN );
+    *h = GetSystemMetrics( SM_CYVIRTUALSCREEN );
+}
+static int g_nmon;
+static char g_mon_sig[512];
 static HFONT g_font_clock, g_font_date, g_font_avatar;
 static char g_clock_text[64];
 static HWND g_focus_want;
@@ -213,6 +241,69 @@ static HBITMAP make_dib( int w, int h, BYTE **bits )
     return CreateDIBSection( NULL, &bi, DIB_RGB_COLORS, (void **)bits, NULL, 0 );
 }
 
+/* The monitors as SG_LOCK_MONITORS has them now, into mon[]/*main; their text into sig. FALSE
+ * when there is no such file or nothing usable in it (the whole screen is then the one). */
+static BOOL read_monitors( RECT *mon, int *count, RECT *main, char *sig, int sigsize )
+{
+    const char *path = getenv( "SG_LOCK_MONITORS" ), *want = getenv( "SG_LOCK_MAIN" );
+    char line[128], name[64];
+    int x, y, w, h, n = 0, m = -1, i, len = 0;
+    FILE *f;
+
+    sig[0] = 0;
+    *count = 0;
+#ifdef SG_MUTANT_LOCK_ONE_SCREEN
+    return FALSE;
+#endif
+    if (!path || !*path || !(f = fopen( path, "r" ))) return FALSE;
+    while (n < 8 && fgets( line, sizeof(line), f ))
+    {
+        name[0] = 0;
+        if (sscanf( line, "%d %d %d %d %63s", &x, &y, &w, &h, name ) < 4 || w < 64 || h < 64 ||
+            x < 0 || y < 0 || x + w > g_sw || y + h > g_sh) continue;
+        SetRect( &mon[n], x, y, x + w, y + h );
+        if (want && *want && !strcmp( name, want )) m = n;
+        if (len < sigsize) len += snprintf( sig + len, sigsize - len, "%d %d %d %d %s;", x, y, w, h, name );
+        n++;
+    }
+    fclose( f );
+    if (!n) return FALSE;
+    /* no main display named, or not among them: the one at the top-left corner, else the first */
+    for (i = 0; m < 0 && i < n; i++) if (!mon[i].left && !mon[i].top) m = i;
+    *main = mon[m < 0 ? 0 : m];
+    *count = n;
+    return TRUE;
+}
+
+/* g_mon, g_nmon, g_main for a g_sw x g_sh screen */
+static void take_monitors( void )
+{
+    if (!read_monitors( g_mon, &g_nmon, &g_main, g_mon_sig, sizeof(g_mon_sig) ))
+    {
+        SetRect( &g_main, 0, 0, g_sw, g_sh );
+        g_mon[0] = g_main;
+        g_nmon = 1;
+    }
+}
+
+/* The picture over each monitor, as each shows it whole (cropped to its shape), into a
+ * g_sw x g_sh image: one picture over all of them was cut at the seams. */
+static void resample_monitors( const BYTE *src, int w, int h, BYTE *dst, int dim )
+{
+    for (int i = 0; i < g_nmon; i++)
+    {
+        int mw = g_mon[i].right - g_mon[i].left, mh = g_mon[i].bottom - g_mon[i].top;
+        BYTE *part;
+        if (g_nmon == 1 && mw == g_sw && mh == g_sh) { resample( src, w, h, dst, g_sw, g_sh, dim ); return; }
+        if (!(part = malloc( (size_t)mw * mh * 4 ))) continue;
+        resample( src, w, h, part, mw, mh, dim );
+        for (int y = 0; y < mh; y++)
+            memcpy( dst + (((size_t)(g_mon[i].top + y)) * g_sw + g_mon[i].left) * 4, part + (size_t)y * mw * 4,
+                    (size_t)mw * 4 );
+        free( part );
+    }
+}
+
 /* Build the sharp and the blurred screens from the picture, if there is one.
  * The blur is the picture shrunk to 1/24 and grown back, dimmed: Windows 10's
  * acrylic sign-in background, near enough, at no cost. */
@@ -229,11 +320,11 @@ static void prepare_picture( void )
     if (!path || !*path) path = getenv( "SG_LOCK_DEFAULT_PICTURE" );
     if (!path || !*path) path = "/usr/share/stained-glass/wallpapers/stained-glass.jpg";
     if (!(src = load_picture( path, &w, &h ))) return;
-    if ((g_bmp_sharp = make_dib( g_sw, g_sh, &sharp ))) resample( src, w, h, sharp, g_sw, g_sh, 256 );
+    if ((g_bmp_sharp = make_dib( g_sw, g_sh, &sharp ))) resample_monitors( src, w, h, sharp, 256 );
     if (!(signin && !strcmp( signin, "0" )) && (tiny = malloc( (size_t)tw * th * 4 )))
     {
         resample( src, w, h, tiny, tw, th, 150 );
-        if ((g_bmp_blur = make_dib( g_sw, g_sh, &blur ))) resample( tiny, tw, th, blur, g_sw, g_sh, 256 );
+        if ((g_bmp_blur = make_dib( g_sw, g_sh, &blur ))) resample_monitors( tiny, tw, th, blur, 256 );
         free( tiny );
         if (g_bmp_blur) g_pattern = CreatePatternBrush( g_bmp_blur );
     }
@@ -289,22 +380,23 @@ static void paint( HWND hwnd )
     if (g_curtain)
     {
         char date[128];
-        int m = g_sh / 16;
+        int mh = g_main.bottom - g_main.top, m = mh / 16;
         format_clock( g_clock_text, sizeof(g_clock_text), date, sizeof(date) );
         SelectObject( mem, g_font_clock );
-        shadow_text( mem, m, g_sh - m - g_sh * 22 / 100, g_clock_text );
+        shadow_text( mem, g_main.left + m, g_main.bottom - m - mh * 22 / 100, g_clock_text );
         SelectObject( mem, g_font_date );
-        shadow_text( mem, m + 4, g_sh - m - g_sh * 7 / 100, date );
+        shadow_text( mem, g_main.left + m + 4, g_main.bottom - m - mh * 7 / 100, date );
     }
     else if (g_lock_user && !g_sas)
     {
         /* The account picture: a circle with the user's initial. */
-        int r = g_sh / 13, cx = g_sw / 2, cy = g_sh / 2 - 60 - 130 - r - 16;
+        int mh = g_main.bottom - g_main.top, r = mh / 13, cx = (g_main.left + g_main.right) / 2,
+            cy = g_main.top + mh / 2 - 60 - 130 - r - 16;
         char initial[2] = { (char)toupper( (unsigned char)g_lock_user[0] ), 0 };
         HBRUSH b = CreateSolidBrush( RGB(0x7B, 0x2F, 0xBE) );
         HGDIOBJ ob = SelectObject( mem, b ), op = SelectObject( mem, GetStockObject( NULL_PEN ) );
         SIZE sz;
-        if (cy - r > 8)
+        if (cy - r > g_main.top + 8)
         {
             sg_ellipse( mem, cx - r, cy - r, cx + r, cy + r );
             SelectObject( mem, g_font_avatar );
@@ -532,7 +624,7 @@ static void handle_bridge_line( HWND hwnd, char *line )
 #ifndef SG_MUTANT_LOCALUSER_IGNORED
     else if (!strncmp( line, "LOCALUSER ", 10 ) && !g_lock_user && !g_sas && !g_done && g_nlocal < 8 && line[10])
     {
-        int i, sh = g_sh;
+        int i, sh = g_main.bottom, ox = g_main.left;
         lstrcpynA( g_local[g_nlocal], line + 10, sizeof(g_local[0]) );
         g_local_btn[g_nlocal] = CreateWindowExA( 0, "BUTTON", g_local[g_nlocal],
                                                  WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | (g_curtain ? 0 : WS_VISIBLE),
@@ -541,7 +633,7 @@ static void handle_bridge_line( HWND hwnd, char *line )
         g_nlocal++;
         /* stacked upwards from above "Other user" */
         for (i = 0; i < g_nlocal; i++)
-            SetWindowPos( g_local_btn[i], NULL, 24, sh - 76 - 52 * (g_nlocal - i), 220, 48, SWP_NOZORDER | SWP_NOACTIVATE );
+            SetWindowPos( g_local_btn[i], NULL, ox + 24, sh - 76 - 52 * (g_nlocal - i), 220, 48, SWP_NOZORDER | SWP_NOACTIVATE );
     }
 #endif
     else if (!strncmp( line, "LASTUSER ", 9 ) && !g_lock_user && !g_sas && !g_done)
@@ -818,9 +910,10 @@ static void make_screen_fonts( void )
     if (g_font_clock) DeleteObject( g_font_clock );
     if (g_font_date) DeleteObject( g_font_date );
     if (g_font_avatar) DeleteObject( g_font_avatar );
-    g_font_clock  = make_font( g_sh * 16 / 100, FW_LIGHT );
-    g_font_date   = make_font( g_sh * 6 / 100, FW_LIGHT );
-    g_font_avatar = make_font( g_sh / 13, FW_LIGHT );
+    int mh = g_main.bottom > g_main.top ? g_main.bottom - g_main.top : g_sh;
+    g_font_clock  = make_font( mh * 16 / 100, FW_LIGHT );
+    g_font_date   = make_font( mh * 6 / 100, FW_LIGHT );
+    g_font_avatar = make_font( mh / 13, FW_LIGHT );
 }
 
 static void place( HWND c, int x, int y, int w, int h )
@@ -832,7 +925,10 @@ static void place( HWND c, int x, int y, int w, int h )
  * creates them at). */
 static void layout( HWND hwnd )
 {
-    int sw = g_sw, sh = g_sh, cx = sw / 2, cy = sh / 2 - 60, i;
+    /* on the main display (g_main; the whole screen when only one is known) */
+    int ox = g_main.left, oy = g_main.top, i;
+    int sw = ox + (g_main.right - g_main.left), sh = oy + (g_main.bottom - g_main.top);
+    int cx = (g_main.left + g_main.right) / 2, cy = (g_main.top + g_main.bottom) / 2 - 60;
 
     if (g_sas)
     {
@@ -850,8 +946,8 @@ static void layout( HWND hwnd )
     place( g_status, cx - 300, cy + 140, 600, 44 );
     place( g_power, sw - 72, sh - 72, 48, 48 );
     place( GetDlgItem( hwnd, ID_EASE ), sw - 132, sh - 72, 48, 48 );
-    place( g_other, 24, sh - 76, 220, 52 );
-    for (i = 0; i < g_nlocal; i++) place( g_local_btn[i], 24, sh - 76 - 52 * (g_nlocal - i), 220, 48 );
+    place( g_other, ox + 24, sh - 76, 220, 52 );
+    for (i = 0; i < g_nlocal; i++) place( g_local_btn[i], ox + 24, sh - 76 - 52 * (g_nlocal - i), 220, 48 );
 }
 
 /* The screen changed size: fill it again. The lock screen is often started
@@ -862,20 +958,32 @@ static void layout( HWND hwnd )
  * LogonUI follows display changes the same way. */
 static void fit_screen( HWND hwnd )
 {
-    int sw = GetSystemMetrics( SM_CXSCREEN ), sh = GetSystemMetrics( SM_CYSCREEN );
+    int sx, sy, sw, sh, n;
+    char sig[sizeof(g_mon_sig)];
+    RECT mon[8], main;
 
 #ifdef SG_MUTANT_GREETER_FIXED_SIZE
     return;
 #endif
-    if (sw <= 0 || sh <= 0 || (sw == g_sw && sh == g_sh)) return;
+    screen_rect( &sx, &sy, &sw, &sh );
+    if (sw <= 0 || sh <= 0) return;
+    /* the same size and the same monitors in it: nothing to do */
+    if (sw == g_sw && sh == g_sh && sx == g_sx && sy == g_sy)
+    {
+        read_monitors( mon, &n, &main, sig, sizeof(sig) );
+        if (!strcmp( sig, g_mon_sig )) return;
+    }
     g_sw = sw;
     g_sh = sh;
+    g_sx = sx;
+    g_sy = sy;
+    take_monitors();
     make_screen_fonts();
     if (g_pattern) { DeleteObject( g_pattern ); g_pattern = NULL; }
     if (g_bmp_sharp) { DeleteObject( g_bmp_sharp ); g_bmp_sharp = NULL; }
     if (g_bmp_blur) { DeleteObject( g_bmp_blur ); g_bmp_blur = NULL; }
     prepare_picture();
-    SetWindowPos( hwnd, NULL, 0, 0, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE );
+    SetWindowPos( hwnd, NULL, sx, sy, sw, sh, SWP_NOZORDER | SWP_NOACTIVATE );
     layout( hwnd );
     InvalidateRect( hwnd, NULL, TRUE );
 }
@@ -1014,8 +1122,10 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     wc.lpszClassName = "SgGreeter";
     RegisterClassA( &wc );
 
-    sw = g_sw = GetSystemMetrics( SM_CXSCREEN );
-    sh = g_sh = GetSystemMetrics( SM_CYSCREEN );
+    screen_rect( &g_sx, &g_sy, &g_sw, &g_sh );
+    sw = g_sw;
+    sh = g_sh;
+    take_monitors();
     make_screen_fonts();
     prepare_picture();
     g_curtain = !(curtain && !strcmp( curtain, "0" )) && !g_sas;
@@ -1024,7 +1134,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     /* Fills the desktop: this is the login screen, not a dialog on top of
      * something. WS_POPUP so it carries no caption or border. */
     hwnd = CreateWindowExA( 0, "SgGreeter", "Sign in", WS_POPUP | WS_CLIPCHILDREN,
-                            0, 0, sw, sh, NULL, NULL, inst, NULL );
+                            g_sx, g_sy, sw, sh, NULL, NULL, inst, NULL );
 
     cx = sw / 2;
     cy = sh / 2 - 60;
@@ -1042,6 +1152,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
         SendMessageA( c, WM_SETFONT, (WPARAM)g_font, TRUE );
         g_power = CreateWindowExA( 0, "BUTTON", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                    sw - 72, sh - 72, 48, 48, hwnd, (HMENU)ID_POWER, inst, NULL );
+        layout( hwnd );   /* on the main display */
         ShowWindow( hwnd, SW_SHOW );
         UpdateWindow( hwnd );
         SetTimer( hwnd, 1, 1000, NULL );   /* fit_screen */
@@ -1125,6 +1236,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
         EnableWindow( g_user, FALSE );
     }
     if (g_curtain) show_form( hwnd, FALSE );
+    layout( hwnd );   /* on the main display */
     ShowWindow( hwnd, SW_SHOW );
     UpdateWindow( hwnd );
     SetTimer( hwnd, 1, 1000, NULL );

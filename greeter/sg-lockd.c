@@ -329,6 +329,34 @@ static int lockscale_read( const char *user )
     return v >= 100 && v <= 500 ? v : 0;
 }
 
+/* The user's main display (the session publishes it as <user>.main beside
+ * <user>.scale, sg-common.sh sg_publish_main): the lock screen puts the sign-in
+ * on it (GitHub #49). Trusted no more than the scale: the user's own regular
+ * file, an output's name (letters, digits, '.', '_', '-'). Empty for none. */
+static void lockmain_read( const char *user, char *out, size_t size )
+{
+    struct passwd *pw = getpwnam( user );
+    struct stat st;
+    char name[MAXFIELD + 16], buf[33];
+    ssize_t n;
+    int fd;
+    size_t i;
+
+    out[0] = 0;
+    if (!pw || size < 33) return;
+    snprintf( name, sizeof(name), "%s.main", user );
+    if ((fd = open_owned( name, pw->pw_uid, 32, &st )) < 0) return;
+    n = read( fd, buf, 32 );
+    close( fd );
+    if (n <= 0) return;
+    buf[n] = 0;
+    buf[strcspn( buf, "\n" )] = 0;
+    for (i = 0; buf[i]; i++)
+        if (!((buf[i] >= 'A' && buf[i] <= 'Z') || (buf[i] >= 'a' && buf[i] <= 'z') || (buf[i] >= '0' && buf[i] <= '9') ||
+              buf[i] == '.' || buf[i] == '_' || buf[i] == '-')) return;
+    memcpy( out, buf, i + 1 );
+}
+
 /* ---- the lock UI ------------------------------------------------------- */
 
 /* hello: it said HELLO (it is up); started: when (CLOCK_MONOTONIC s); fails: starts in a row that
@@ -368,6 +396,12 @@ static int ui_start( struct ui *ui, const char *user, int sas )
             else unsetenv( "SG_LOCK_SCALE" );
         }
         setenv( "SG_LOCK_SIGNIN", signin ? "1" : "0", 1 );
+        {
+            char main_display[33];
+            lockmain_read( user, main_display, sizeof(main_display) );
+            if (main_display[0]) setenv( "SG_LOCK_MAIN", main_display, 1 );
+            else unsetenv( "SG_LOCK_MAIN" );
+        }
         /* the lock UI failed to come up this many times in a row: its simple stand-in, which
          * needs no Wine (sg-lock-ui, sg-lock-fallback) */
 #ifndef SG_MUTANT_LOCK_NO_FALLBACK
@@ -639,12 +673,27 @@ static void greeter_start( void )
     _exit( 0 );
 }
 
+/* The account's own USER, LOGNAME and HOME, as a login sets them. The service starts as root,
+ * and only the ids changed: everything after -- the lock screen's Wine among it -- ran as the
+ * machine account with USER=root and HOME=/root, so Wine's profile was C:\users\root, which
+ * does not exist, nor its Temp folder (GitHub #48's sleep helper had no Temp). */
+static void account_env( const struct passwd *pw )
+{
+#ifdef SG_MUTANT_LOCKD_ROOT_ENV
+    return;
+#endif
+    setenv( "USER", pw->pw_name, 1 );
+    setenv( "LOGNAME", pw->pw_name, 1 );
+    setenv( "HOME", pw->pw_dir, 1 );
+}
+
 static int drop_privileges( const char *account )
 {
     struct passwd *pw = getpwnam( account );
     if (!pw) return -1;
     if (initgroups( pw->pw_name, pw->pw_gid ) < 0 || setgid( pw->pw_gid ) < 0 || setuid( pw->pw_uid ) < 0) return -1;
     if (setuid( 0 ) == 0) return -1;
+    account_env( pw );
     return 0;
 }
 
@@ -671,13 +720,29 @@ int main( int argc, char **argv )
     if (!account) account = "sgsystem";
     /* The gate's hook: stage USER's picture as the service would and say
      * what the lock UI would be given. */
+    /* The gate's hook: the environment the lock screen is started with for ACCOUNT (without
+     * becoming it) */
+    if (argc == 3 && !strcmp( argv[1], "--account-env" ))
+    {
+        struct passwd *pw = getpwnam( argv[2] );
+        if (!pw) return 1;
+        account_env( pw );
+        printf( "USER=%s\nLOGNAME=%s\nHOME=%s\n", getenv( "USER" ) ? getenv( "USER" ) : "",
+                getenv( "LOGNAME" ) ? getenv( "LOGNAME" ) : "", getenv( "HOME" ) ? getenv( "HOME" ) : "" );
+        return 0;
+    }
     if (argc == 3 && !strcmp( argv[1], "--stage-picture" ))
     {
         int signin;
         char *p;
         g_log = stderr;
         p = lockpic_stage( argv[2], &signin );
-        printf( "PICTURE %s\nSIGNIN %d\nSCALE %d\n", p ? p : "-", signin, lockscale_read( argv[2] ) );
+        {
+            char main_display[33];
+            lockmain_read( argv[2], main_display, sizeof(main_display) );
+            printf( "PICTURE %s\nSIGNIN %d\nSCALE %d\nMAIN %s\n", p ? p : "-", signin, lockscale_read( argv[2] ),
+                    main_display[0] ? main_display : "-" );
+        }
         free( p );
         return 0;
     }

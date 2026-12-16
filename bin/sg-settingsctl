@@ -1080,7 +1080,7 @@ def restore_layout():
     c, lay = layout_saved(outs)
     if not lay:
         return []
-    out = []
+    out, refused = [], None
     keyed = {monitor_key(o, outs): o for o in outs}
     proj = str(lay.get("project") or "extend")
     if proj.startswith("only:") and proj[5:] in keyed:
@@ -1103,8 +1103,17 @@ def restore_layout():
             argv = ["wlr-randr"]
             for n, (x, y) in want.items():
                 argv += ["--output", n, "--off"] if n in off else ["--output", n, "--on", "--pos", "%d,%d" % (x, y)]
-            run(argv)
-            out.append("RESTORED *\tlayout\t%s" % " ".join("%s:%s" % (clean(n), "off" if n in off else "%d,%d" % (x, y))
+            # refused (the compositor takes no layout from the session while the PC is
+            # locked): the main display below all the same -- it is the X screen's, the
+            # session's own -- and the caller is told, to ask again (GitHub #49)
+            try:
+                run(argv)
+            except Fail as e:
+                refused = e
+                if os.environ.get("SG_MUTANT_REFUSED_SKIPS_PRIMARY"):
+                    raise
+            else:
+                out.append("RESTORED *\tlayout\t%s" % " ".join("%s:%s" % (clean(n), "off" if n in off else "%d,%d" % (x, y))
                                                                for n, (x, y) in want.items()))
     prim = keyed.get(lay.get("primary"))
     # the X server's own primary output, not the guess primary_output makes without one: with
@@ -1118,6 +1127,8 @@ def restore_layout():
             out.append("RESTORED %s\tprimary\tyes" % clean(prim.get("name", "")))
         except Fail:
             pass
+    if refused:
+        raise refused
     return out
 
 

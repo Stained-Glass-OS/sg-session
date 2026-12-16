@@ -54,8 +54,26 @@ sg_primary_size() {
 # takes it (sg-settings --set desktop WxH, which sizes the title bars to it
 # too). Runs until the session (PID $2) ends. $1 is the size the desktop was
 # started at. First the title bars are sized to the screen (--set metrics).
+# The kept layout of this set of monitors, again (sg-settingsctl display
+# restore), logged as $1 says. Refused -- the compositor takes no layout from
+# the session while the PC is locked -- it is asked again on the next round,
+# until it is done: a monitor that came back during a lock stayed where
+# wlroots put it, and the main display stayed lost (GitHub #49).
+sg_df_restore() {
+    _dr_out=$(sg-settingsctl display restore 2>/dev/null)
+    if printf '%s\n' "$_dr_out" | grep -q '^ERROR' && [ -z "${SG_MUTANT_RESTORE_NOT_RETRIED:-}" ]; then
+        [ -z "${_df_retry:-}" ] && sg_log "display restore refused ($(printf '%s\n' "$_dr_out" | grep '^ERROR' | head -1)): asked again later"
+        _df_retry=1
+    else
+        _df_retry=
+    fi
+    _df_r=$(printf '%s\n' "$_dr_out" | grep '^RESTORED' | tr '\t\n' '  ')
+    [ -n "$_df_r" ] && sg_log "$1: $_df_r"
+    return 0
+}
+
 sg_desktop_follow() {
-    _df_last=$1 _df_session=$2
+    _df_last=$1 _df_session=$2 _df_retry=
     _df_settings="${SG_SHELL_DIR:-/usr/libexec/stained-glass/shell}/sg-settings64.exe"
     # the title bars take their share of this screen (Settings > Colors > Size
     # title bars to the screen; David 2026-10-02: "kinda small on a 1080p
@@ -63,6 +81,11 @@ sg_desktop_follow() {
     sleep "${SG_METRICS_DELAY:-4}"
     [ -f "$_df_settings" ] && wine "$_df_settings" --set metrics >/dev/null 2>&1
     while sleep "${SG_DESKTOP_WATCH_SECONDS:-2}" && kill -0 "$_df_session" 2>/dev/null; do
+        # the X screen's monitors, once a round (the main display below, and for the lock screen)
+        _df_mons=
+        if [ -n "${DISPLAY:-}" ] && command -v xrandr >/dev/null 2>&1; then
+            _df_mons=$(xrandr --listmonitors 2>/dev/null)
+        fi
         # a monitor back (woken, plugged in again) or in another mode at the
         # same size: the mode, scale and place Settings kept for it, again --
         # David's 144 Hz monitor woke at its 165 Hz preferred mode and stayed
@@ -78,8 +101,10 @@ sg_desktop_follow() {
             _df_set_last=$_df_set
             if [ -n "$_df_sig" ] && [ "$_df_sig" != "${_df_sig_last:-}" ] && [ -n "${_df_sig_seen:-}" ] \
                 && [ -z "${SG_MUTANT_NO_MODE_RESTORE:-}" ] && command -v sg-settingsctl >/dev/null 2>&1; then
-                _df_r=$(sg-settingsctl display restore 2>/dev/null | grep '^RESTORED' | tr '\t\n' '  ')
-                [ -n "$_df_r" ] && sg_log "display restored: $_df_r"
+                sg_df_restore "display restored"
+            elif [ -n "${_df_retry:-}" ] && command -v sg-settingsctl >/dev/null 2>&1; then
+                # refused before (locked then): again, now
+                sg_df_restore "display restored after all"
             fi
             _df_sig_last=$_df_sig
             [ -n "$_df_sig" ] && _df_sig_seen=1
@@ -93,17 +118,23 @@ sg_desktop_follow() {
             # with no layout kept there is nothing to put back)
             if [ -n "${DISPLAY:-}" ] && [ -z "${SG_MUTANT_PRIMARY_UNWATCHED:-}" ] && command -v xrandr >/dev/null 2>&1 \
                 && command -v sg-settingsctl >/dev/null 2>&1; then
-                _df_mons=$(xrandr --listmonitors 2>/dev/null)
                 if [ "$(printf '%s\n' "$_df_mons" | grep -c '^ *[0-9][0-9]*: ')" -gt 1 ] \
                     && ! printf '%s\n' "$_df_mons" | grep -q '^ *[0-9][0-9]*: [+]*\*'; then
                     if [ -z "${_df_noprim:-}" ]; then
                         _df_noprim=1
-                        _df_r=$(sg-settingsctl display restore 2>/dev/null | grep '^RESTORED' | tr '\t\n' '  ')
-                        sg_log "the X screen lost its main display: ${_df_r:-no layout kept to put back}"
+                        sg_df_restore "the X screen lost its main display"
                     fi
                 else
                     _df_noprim=
                 fi
+            fi
+        fi
+        # the main display, for the lock screen (sg_publish_main), when it changes
+        if [ -n "$_df_mons" ]; then
+            _df_main=$(printf '%s\n' "$_df_mons" | awk '/^ *[0-9]+:/ { if ($2 ~ /\*/) p = $NF; if (!f) f = $NF } END { print (p ? p : f) }')
+            if [ -n "$_df_main" ] && [ "$_df_main" != "${_df_main_last:-}" ]; then
+                sg_publish_main "$_df_main"
+                _df_main_last=$_df_main
             fi
         fi
         _df_now=$(xwininfo -root 2>/dev/null | awk '/^ *Width:/ {w=$2} /^ *Height:/ {h=$2} END {if (w && h) print w "x" h}')
@@ -120,8 +151,7 @@ sg_desktop_follow() {
             # nothing when it already is, so this does not go round again
             if command -v sg-settingsctl >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
                 if [ -n "${_df_set_changed:-}" ] || [ -n "${SG_MUTANT_MOVE_UNDONE:-}" ]; then
-                    _df_r=$(sg-settingsctl display restore 2>/dev/null | grep '^RESTORED' | tr '\t\n' '  ')
-                    [ -n "$_df_r" ] && sg_log "display restored: $_df_r"
+                    sg_df_restore "display restored"
                 else
                     # the same monitors, placed elsewhere by another tool (wlr-randr --pos, a
                     # Linux display tool): kept as this set's layout, as Windows keeps a layout
@@ -744,18 +774,66 @@ sg_ui_scale() {
 # and hands the lock UI (SG_LOCK_SCALE). Only a person's session publishes
 # (not the machine's or the greeter's accounts).   sg_publish_scale PERCENT
 sg_publish_scale() {
-    _ps_dir=${SG_LOCKSCREEN_DIR:-/var/lib/stained-glass/lockscreen}
     case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
+    sg_publish_lock_value scale "$1"
+}
+
+# The user's main display (the X screen's primary output), for the lock screen
+# the same way: it puts the sign-in on that display (GitHub #49; sg-lockd reads
+# <user>.main, sg-greeter SG_LOCK_MAIN).   sg_publish_main OUTPUT
+sg_publish_main() {
+    case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 0 ;; esac
+    sg_publish_lock_value main "$1"
+}
+
+# <user>.KIND in the lock screen's drop directory, holding VALUE
+sg_publish_lock_value() {
+    _ps_dir=${SG_LOCKSCREEN_DIR:-/var/lib/stained-glass/lockscreen}
     [ "$(id -u)" -ge 1000 ] 2>/dev/null || [ -n "${SG_LOCKSCREEN_DIR:-}" ] || return 0
     [ -d "$_ps_dir" ] && [ -w "$_ps_dir" ] || return 0
     _ps_user=$(id -un 2>/dev/null) || return 0
-    _ps_tmp="$_ps_dir/.$_ps_user.scale.$$"
-    if printf '%s\n' "$1" > "$_ps_tmp" 2>/dev/null && chmod 644 "$_ps_tmp" 2>/dev/null; then
-        mv -f "$_ps_tmp" "$_ps_dir/$_ps_user.scale" 2>/dev/null || rm -f "$_ps_tmp" 2>/dev/null
+    _ps_tmp="$_ps_dir/.$_ps_user.$1.$$"
+    if printf '%s\n' "$2" > "$_ps_tmp" 2>/dev/null && chmod 644 "$_ps_tmp" 2>/dev/null; then
+        mv -f "$_ps_tmp" "$_ps_dir/$_ps_user.$1" 2>/dev/null || rm -f "$_ps_tmp" 2>/dev/null
     else
         rm -f "$_ps_tmp" 2>/dev/null
     fi
     return 0
+}
+
+# The monitors the lock screen's one X screen spans, for the greeter (sg-lock-ui):
+# FILE gets "x y w h name" lines -- each enabled output's place and size in the
+# compositor's layout (logical: scale and rotation applied), from the layout's
+# top-left corner, where the X screen starts -- whenever they change, every
+# second while FILE's directory is there. SOCKET is the compositor's privileged
+# socket (output management is offered there only).   sg_lock_monitors FILE SOCKET
+sg_lock_monitors() {
+    _lm_last=
+    while [ -d "${1%/*}" ]; do
+        _lm=$(WAYLAND_DISPLAY="$2" wlr-randr --json 2>/dev/null | python3 -c '
+import json, sys
+r = []
+for o in json.load(sys.stdin):
+    m = next((m for m in o.get("modes") or [] if m.get("current")), None)
+    if not o.get("enabled") or not m:
+        continue
+    w, h = int(m.get("width") or 0), int(m.get("height") or 0)
+    if str(o.get("transform") or "normal").endswith(("90", "270")):
+        w, h = h, w
+    s = float(o.get("scale") or 1) or 1
+    p = o.get("position") or {}
+    r.append((int(p.get("x") or 0), int(p.get("y") or 0), int(round(w / s)), int(round(h / s)), o.get("name") or "-"))
+if r:
+    mx, my = min(a[0] for a in r), min(a[1] for a in r)
+    for x, y, w, h, n in r:
+        print(x - mx, y - my, w, h, n)
+' 2>/dev/null)
+        if [ -n "$_lm" ] && [ "$_lm" != "$_lm_last" ]; then
+            printf '%s\n' "$_lm" > "$1.new" 2>/dev/null && mv -f "$1.new" "$1" 2>/dev/null
+            _lm_last=$_lm
+        fi
+        sleep 1
+    done
 }
 
 # The lock screen's display scale: the user's (SG_LOCK_SCALE, from sg-lockd),

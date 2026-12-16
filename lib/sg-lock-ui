@@ -34,6 +34,15 @@ while [ ! -e "/tmp/.X11-unix/X$N" ] && [ "$_w" -lt 100 ]; do sleep 0.1; _w=$((_w
 DISPLAY=":$N"
 XAUTHORITY="$XDIR/Xauthority"
 export DISPLAY XAUTHORITY
+# The monitors its one screen spans, kept up to date while it runs: the greeter puts
+# the sign-in on the main display (SG_LOCK_MAIN, from sg-lockd) and the picture on
+# each (GitHub #49). Wine reads the file by its Z: path.
+if [ -z "${SG_MUTANT_LOCK_NO_MONITORS:-}" ] && command -v wlr-randr >/dev/null 2>&1; then
+    sg_lock_monitors "$XDIR/monitors" "$SG_LOCK_PRIV" </dev/null >/dev/null 2>&1 &
+    _mon_pid=$!
+    SG_LOCK_MONITORS="Z:$XDIR/monitors"
+    export SG_LOCK_MONITORS
+fi
 # Not exec: the cookie goes when the lock screen does.
 # SG_LOCK_MODE=sas: the security screen (Ctrl+Alt+Del) instead of the lock.
 mode=/lock
@@ -50,5 +59,6 @@ else
     wine "${SG_LIBEXEC:-/usr/libexec/stained-glass}/sg-greeter64.exe" "$mode" "$user" 2>>"${SG_LOG_DIR:-/tmp}/lock-ui.log"
     rc=$?
 fi
+[ -n "${_mon_pid:-}" ] && kill "$_mon_pid" 2>/dev/null
 rm -rf "$XDIR"
 exit $rc

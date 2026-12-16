@@ -1,3 +1,26 @@
+sg-session (0.1.0-343) unstable; urgency=medium
+
+  * The lock screen covers every monitor and puts the sign-in on the main display, as Windows'
+    LogonUI (GitHub #49). Its Wine has the machine's displays -- the session's monitors -- so it
+    took the session's main display's size and sat in its corner of the lock screen's own X
+    screen, the rest black (David 2026-12-15, a monitor that dropped and came back): it now
+    covers Wine's virtual screen. sg-lock-ui writes where each monitor is (wlr-randr on the
+    privileged socket, SG_LOCK_MONITORS), the session publishes its main display beside its
+    scale (<user>.main, sg-lockd checks it as the scale and hands it on as SG_LOCK_MAIN), and
+    the greeter draws the picture on each monitor and the clock, the account and the power
+    button on the main one, following a change while it is up. Gates: test-greeter-monitors
+    (mutant LOCK_ONE_SCREEN), lockscale-test (MAIN, the monitors file); sg-image hotplug-test.
+  * A layout put back while the PC is locked (refused by the compositor) is asked for again
+    until it is done, and the main display is set all the same (sg-settingsctl display
+    restore; sg_desktop_follow): after a monitor came back during a lock the main display
+    stayed lost and the taskbar went to the other one. desktop-follow-test, settingsctl-test
+    (mutants SG_MUTANT_RESTORE_NOT_RETRIED, SG_MUTANT_REFUSED_SKIPS_PRIMARY).
+  * The lock screen runs with its account's own USER, LOGNAME and HOME (sg-lockd), not root's:
+    its Wine profile and Temp folder were C:\users\root, which does not exist. lockd-env-test
+    (mutant SG_MUTANT_LOCKD_ROOT_ENV).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 15 Dec 2026 21:59:56 -0800
+
 sg-session (0.1.0-342) unstable; urgency=medium
 
   * SG Defender keeps ClamAV's definitions loaded while anyone has a Windows

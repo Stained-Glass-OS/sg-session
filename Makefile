@@ -411,6 +411,7 @@ lint:
 	@sh test/x-authority-test.sh >/dev/null 2>&1 || { sh test/x-authority-test.sh; exit 1; }
 	@! sh test/x-authority-test.sh --mutant NO_XAUTHORITY >/dev/null 2>&1 || { echo "x-authority-test: mutant NO_XAUTHORITY passed"; exit 1; }
 	@sh test/lockscale-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+	@sh test/lockd-env-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 	@sh test/systemroot-temp-test.sh
 	@sh test/ssh-migrate-test.sh
 	@sh test/oobe-browser-linux-test.sh
@@ -920,6 +921,11 @@ test-greeter-fit:
 .PHONY: test-greeter-sleep
 test-greeter-sleep:
 	@sh test/greeter-sleep-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+
+# The lock screen over several monitors: the sign-in on the main display (GitHub #49).
+.PHONY: test-greeter-monitors
+test-greeter-monitors:
+	@sh test/greeter-monitors-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 
 .PHONY: test-greeter-clock
 test-greeter-clock:

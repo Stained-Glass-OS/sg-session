@@ -412,6 +412,27 @@ cl = calls()
 check("display restore: the three where they were kept, and the main display",
       "wlr-randr --output DP-1 --on --pos 1920,0 --output DP-2 --on --pos 1920,1080 --output HDMI-A-1 --on --pos 0,0" in cl
       and "xrandr --output DP-2 --primary" in cl, (lines, cl))
+# refused (the compositor takes no layout from the session while the PC is locked; GitHub #49): the
+# kept main display is set all the same -- the X screen is the session's own -- and the restore says
+# it failed, so the session asks again (sg_desktop_follow). It stopped at the refusal: the main
+# display stayed lost, the taskbar on another display. Mutant SG_MUTANT_REFUSED_SKIPS_PRIMARY.
+three([(0, 0), (1920, 0), (3840, 0)])
+os.unlink(os.path.join(tmp, "primary"))
+stand_in("wlr-randr", "[ \"$1\" = --json ] && { cat %s/outputs.json; exit 0; }; "
+         "echo 'failed to apply configuration' >&2; exit 1" % tmp)
+for mut in ("", "1"):
+    if os.path.exists(os.path.join(tmp, "primary")):
+        os.unlink(os.path.join(tmp, "primary"))
+    calls()
+    code, lines = ctl("display", "restore", env=dict(XENV, SG_MUTANT_REFUSED_SKIPS_PRIMARY=mut) if mut else XENV)
+    cl = calls()
+    ok = code != 0 and any(x.startswith("ERROR") for x in lines) and "xrandr --output DP-2 --primary" in cl
+    if mut:
+        check("MUTANT REFUSED_SKIPS_PRIMARY (no main display when the layout is refused) is caught", not ok, (lines, cl))
+    else:
+        check("display restore refused while locked: the main display all the same, and an error to ask again",
+              ok, (lines, cl))
+stand_in("wlr-randr", "[ \"$1\" = --json ] && cat %s/outputs.json; exit 0" % tmp)
 # the main display kept where Wine's guess would take it anyway (HDMI-A-1 at 0,0), the X screen with
 # no primary (Xwayland forgot it at sign-in): it is still told -- with only the guess compared, the
 # kept main display was never set and Wine took the display at 0,0 for the main one after every reboot

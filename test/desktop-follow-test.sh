@@ -213,4 +213,35 @@ n=$(grep -c '^display restore$' "$T/q.ctl")
 if [ "$n" = 2 ] && grep -q 'lost its main display: RESTORED DP-2' "$T/q.log"; then
     echo "PASS  the X primary lost (an output given back): the kept main display again, once per loss"
 else echo "FAIL  primary lost: $n restores (want 2): '$(tr '\n' '|' < "$T/q.ctl")'"; RC=1; fi
+# Refused while locked (GitHub #49): the compositor takes no layout from the session
+# while the PC is locked, so the kept layout put back on a lost main display failed and
+# nothing asked again -- the monitor that came back stayed where it was put and the main
+# display stayed lost after the unlock. Asked again each round until it is done, then
+# no more. The primary is lost once (n), settingsctl refuses twice, then does it.
+cat > "$T/bin/sg-settingsctl" <<'W'
+#!/bin/sh
+echo "$*" >> "$Q.ctl"
+if [ "$*" = "display restore" ]; then
+    k=$(cat "$Q.k" 2>/dev/null || echo 0); echo $((k + 1)) > "$Q.k"
+    if [ "$k" -lt 2 ]; then printf 'RESTORED DP-2\tprimary\tyes\nERROR failed wlr-randr: failed to apply configuration\n'; exit 1; fi
+    printf 'RESTORED *\tlayout\tDP-1:0,0 DP-2:1920,0\n'
+fi
+W
+chmod +x "$T/bin/sg-settingsctl"
+printf '%s\n' p n p p p p p p p p p p p p p p p p p p > "$T/q.x"
+: > "$T/q.ctl"; rm -f "$T/q.k"
+sleep 30 & SESSION=$!
+( Q="$T/q" PATH="$T/bin:$PATH" SG_SHELL_DIR="$T/shell" SG_DESKTOP_WATCH_SECONDS=0.1 SG_METRICS_DELAY=0
+  SG_WORKAREA_TRIES=1 XDG_RUNTIME_DIR="$T" WAYLAND_DISPLAY=sg-test-wl DISPLAY=:sg-test
+  SG_MUTANT_RESTORE_NOT_RETRIED=${SG_MUTANT_RESTORE_NOT_RETRIED:-}
+  export Q PATH SG_SHELL_DIR SG_DESKTOP_WATCH_SECONDS SG_METRICS_DELAY SG_WORKAREA_TRIES XDG_RUNTIME_DIR \
+      WAYLAND_DISPLAY DISPLAY SG_MUTANT_RESTORE_NOT_RETRIED
+  . "$HERE/lib/sg-common.sh"; sg_desktop_follow 4480x1440 "$SESSION" ) 2>"$T/q.log" &
+W=$!
+sleep 2
+kill "$SESSION" 2>/dev/null; wait "$SESSION" 2>/dev/null; sleep 0.3; kill "$W" 2>/dev/null
+n=$(grep -c '^display restore$' "$T/q.ctl")
+if [ "$n" = 3 ] && grep -q 'display restored after all: RESTORED \* layout' "$T/q.log"; then
+    echo "PASS  a layout restore refused while locked is asked again until it is done, then no more (GitHub #49)"
+else echo "FAIL  refused restore: $n restores (want 3): '$(tr '\n' '|' < "$T/q.log")'"; RC=1; fi
 exit $RC
