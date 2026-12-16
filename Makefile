@@ -440,6 +440,8 @@ lint:
 	@for m in $$(python3 test/defender-exec-test.py --list-mutants); do ! python3 test/defender-exec-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-exec mutant $$m survived"; exit 1; }; done
 	@python3 test/defender-idle-test.py >/dev/null || python3 test/defender-idle-test.py
 	@for m in $$(python3 test/defender-idle-test.py --list-mutants); do ! python3 test/defender-idle-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-idle mutant $$m survived"; exit 1; }; done
+	@python3 test/defender-resident-test.py >/dev/null || python3 test/defender-resident-test.py
+	@for m in $$(python3 test/defender-resident-test.py --list-mutants); do ! python3 test/defender-resident-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-resident mutant $$m survived"; exit 1; }; done
 	@sh test/defender-root-test.sh || [ $$? -eq 77 ]
 	@for m in ROOT_OPENS SCAN_AS_ROOT; do sh test/defender-root-test.sh --mutant $$m >/dev/null 2>&1; rc=$$?; [ $$rc -ne 0 ] || { echo "defender-root mutant $$m survived"; exit 1; }; done
 	@sh test/clamav-dirs-test.sh

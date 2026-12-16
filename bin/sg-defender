@@ -42,7 +42,9 @@
 #    could not open.
 # Memory (issue #10): clamd holds about 1 GB of definitions while loaded.
 # It is unloaded (clamav-daemon.service stopped) once nothing has been
-# scanned for unload_minutes, and comes back by itself: its socket stays
+# scanned for unload_minutes and nobody has a Windows session running (as
+# Windows Defender's engine, it stays resident while one runs, and a session
+# that starts loads it: GitHub #47), and comes back by itself: its socket stays
 # with systemd (clamav-daemon.socket), and the next scan's connection starts
 # it and waits for it (8-12 s). What is already known -- a program started
 # before, unchanged -- is answered from the verdicts kept here, with clamd
@@ -110,6 +112,9 @@ SCAN_TIMEOUT = float(ENV("SG_DEFENDER_SCAN_TIMEOUT", "120"))
 ENGINE_CHECK = float(ENV("SG_DEFENDER_ENGINE_CHECK", "60"))     # new definitions noticed within this
 REALTIME_OFF_MAX = 4 * 3600         # Windows turns real-time protection back on by itself
 IDLE_UNLOAD = float(ENV("SG_DEFENDER_IDLE_MINUTES", "15")) * 60    # clamd unloaded after this long unused (0: never)
+CLIENT_WAIT = float(ENV("SG_DEFENDER_CLIENT_WAIT", "29"))   # a start waits this long for its scan (wine-sg gives up at 30)
+SCAN_SLOTS = 4                       # clamd scans at once per person (clamd's own MaxThreads is 12, for everyone)
+LOGGED_IN = ENV("SG_DEFENDER_LOGGED_IN", "/run/systemd/users")    # logind: <uid> while that person is signed in
 CLAMD_STOP = ENV("SG_DEFENDER_CLAMD_STOP")    # test: the command that unloads its own clamd
 MAX_SCAN_SIZE = 256 << 20           # clamd's own limits (MaxFileSize, MaxScanSize) stop well before
 QUARANTINE_MAX_FILE = 512 << 20
@@ -315,18 +320,88 @@ def clamd_rss():
     return 0
 
 
+def windows_sessions():
+    """The signed-in people (logind) with a Windows session running: Windows
+    programs of theirs (Wine's loader: the machine's wineserver is SYSTEM's,
+    shared, so it says nothing). Not the login screen's (system accounts,
+    below UID_MIN), nor SYSTEM's or root's."""
+    first = 1000
+    try:
+        with open("/etc/login.defs") as f:
+            for line in f:
+                w = line.split()
+                if len(w) >= 2 and w[0] == "UID_MIN" and w[1].isdigit():
+                    first = int(w[1])
+    except OSError:
+        pass
+    try:
+        system_uid = pwd.getpwnam(SYSTEM_USER).pw_uid
+    except KeyError:
+        system_uid = -1
+    try:
+        people = {int(u) for u in os.listdir(LOGGED_IN) if u.isdigit()}
+    except OSError:
+        return set()
+    people = {u for u in people if u >= first and u != system_uid}
+    loader = os.path.join(WINE_DIR, "bin") + "/"
+    found = set()
+    for pid in os.listdir("/proc"):
+        if not people - found:
+            break
+        if not pid.isdigit():
+            continue
+        try:
+            uid = os.stat("/proc/" + pid).st_uid
+            if uid in people and uid not in found and os.readlink("/proc/%s/exe" % pid).startswith(loader):
+                found.add(uid)
+        except OSError:
+            continue
+    return found
+
+
+def preload():
+    """a Windows session started with clamd unloaded: loaded now, not by the
+    session's first new program (its socket starts it; this waits for it)"""
+    try:
+        clamd(b"PING", timeout=SCAN_TIMEOUT)
+    except OSError as e:
+        log("clamd not answering: %s" % e)
+        start_clamd()
+
+
 def idler():
     """clamd unloaded after a while unused: its definitions hold about 1 GB
-    (issue #10). Not while a scan runs or one is queued."""
+    (issue #10). Not while a scan runs or one is queued -- and never while
+    someone has a Windows session running: Windows Defender's engine stays
+    resident, and a session's programs must not wait for the definitions to
+    load (GitHub #47: Task Manager and a browser stalled on that). A session
+    that starts with clamd unloaded loads it; the idle time counts from the
+    last session's end."""
+    sessions = False
     while True:
         idle = unload_minutes()
-        time.sleep(max(0.2, min(30.0, idle / 4 if idle > 0 else 30.0)))
+        time.sleep(max(0.2, min(10.0, idle / 4 if idle > 0 else 10.0)))
         if idle <= 0 or not enabled():
             continue
+        if windows_sessions():
+            with engine_lock:
+                engine["last_use"] = time.monotonic()
+                load = engine["unloaded"]
+                engine["unloaded"] = False
+            if not sessions:
+                log("someone is signed in with programs running: clamd's definitions stay loaded meanwhile")
+            sessions = True
+            if load:
+                log("clamd loading its definitions again for the signed-in session")
+                threading.Thread(target=preload, daemon=True).start()
+            continue
+        if sessions:
+            log("no one signed in with programs running now: clamd unloaded once unused for %d minutes" % (idle // 60))
+        sessions = False
         with rescans_cv:
             queued = bool(rescans)
         with engine_lock:
-            if engine["unloaded"] or engine["inflight"] or queued or jobs or \
+            if engine["unloaded"] or engine["inflight"] or queued or jobs or scans or \
                     time.monotonic() - engine["last_use"] < idle:
                 continue
             engine["unloaded"] = True
@@ -398,7 +473,126 @@ class Verdicts:
 
 verdicts = Verdicts()
 clamd_asked = False
-per_uid = collections.defaultdict(lambda: threading.BoundedSemaphore(4))
+
+
+class FairSlots:
+    """A person's clamd scans at once, given out in turn to the programs
+    waiting (by process): one program's burst of new DLLs does not keep
+    another's single file waiting behind all of it (GitHub #47: Task Manager
+    behind a browser's update)."""
+
+    def __init__(self, n):
+        self.n = n
+        self.busy = 0
+        self.cv = threading.Condition()
+        self.queues = collections.OrderedDict()     # pid -> its waiting turns, in order; the pids in turn
+
+    def acquire(self, pid):
+        with self.cv:
+            if self.busy < self.n and not self.queues:
+                self.busy += 1
+                return
+            turn = object()
+            self.queues.setdefault(pid, collections.deque()).append(turn)
+            while True:
+                first = next(iter(self.queues))
+                if self.busy < self.n and self.queues[first][0] is turn:
+                    self.queues[first].popleft()
+                    if self.queues[first]:
+                        self.queues.move_to_end(first)     # its next file after everyone else's turn
+                    else:
+                        del self.queues[first]
+                    self.busy += 1
+                    self.cv.notify_all()
+                    return
+                self.cv.wait()
+
+    def release(self):
+        with self.cv:
+            self.busy -= 1
+            self.cv.notify_all()
+
+
+per_uid = collections.defaultdict(lambda: FairSlots(SCAN_SLOTS))
+per_uid_lock = threading.Lock()
+
+
+def slots_of(uid):
+    with per_uid_lock:
+        return per_uid[uid]
+
+
+class Scan:
+    """One clamd scan of a file for a person, shared by everyone who asks
+    about that same file while it runs: a DLL that six processes load while
+    clamd is still loading its definitions is scanned once, and the starts
+    wait for that one scan together -- until CLIENT_WAIT after the first
+    start that asked, never a whole new wait each. A scan that did not
+    finish is not a verdict: nothing is kept, and the file is scanned again
+    next time."""
+
+    def __init__(self, uid, fd, st, key, pid, by_start):
+        self.uid, self.st, self.key, self.pid, self.by_start = uid, st, key, pid, by_start
+        self.deadline = None      # set by the first start that waits for it: the others share it
+        self.fd = os.dup(fd)
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.result = None
+        self.late = False         # someone went ahead without its answer: a finding is told afterwards
+
+    def run(self):
+        try:
+            slots = slots_of(self.uid)
+            slots.acquire(self.pid)
+            try:
+                r = clamd(b"FILDES", self.fd, timeout=SCAN_TIMEOUT)
+            finally:
+                slots.release()
+        except OSError as e:
+            log("clamd not answering: %s" % e)
+            start_clamd()
+            r = None
+        if r is None:
+            pass
+        elif r.endswith(" OK"):
+            verdicts.put(self.key, False, None)
+            self.result = (False, None)
+        elif r.endswith(" FOUND"):
+            sig = r.rsplit(": ", 1)[-1][:-6].strip() or "unknown"
+            verdicts.put(self.key, True, sig)
+            self.result = (True, sig)
+        else:
+            log("clamd: %s" % r[:200])
+        with scans_lock:
+            scans.pop(self.key, None)
+            self.done.set()
+            late = self.late
+        try:
+            if late and self.by_start and self.result and self.result[0] and not allowed(self.fd):
+                path = fd_path(self.fd)
+                qid = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+                tell(self.uid, {"id": qid, "name": os.path.basename(path) or "(program)", "folder": os.path.dirname(path),
+                                "signature": self.result[1], "time": now_iso(), "how": "image", "action": "found"})
+                count("found")
+                log("uid %d: %s found in %s after it started (its scan was slow): stopped from now on"
+                    % (self.uid, self.result[1], path))
+        finally:
+            os.close(self.fd)
+
+    def wait(self, until=None):
+        """the verdict, or None if not known by UNTIL (monotonic) or at all"""
+        if until is None:
+            self.done.wait()
+        elif not self.done.wait(max(0.0, until - time.monotonic())):
+            with scans_lock:
+                if not self.done.is_set():
+                    self.late = True
+                    return None
+        return self.result
+
+
+scans = {}             # key -> the Scan running for it
+scans_lock = threading.Lock()
 
 
 def start_clamd():
@@ -420,9 +614,13 @@ def start_clamd():
     subprocess.run(["systemctl", "start", "--no-block", "clamav-daemon.service"], capture_output=True, check=False)
 
 
-def scan_fd(uid, fd, st, content_key=None, start=False):
+def scan_fd(uid, fd, st, content_key=None, start=False, pid=0, shared_wait=False):
     """clamd's verdict on the open file: (True, signature) found, (False, None)
     clean, None not known (clamd down or too slow).
+
+    PID: who asks, for their turn at the scan slots. A scan already running
+    for the file is joined, not started again. SHARED_WAIT (a start): wait
+    no longer than CLIENT_WAIT after the first start that asked about it.
 
     START (a program starting): a file found clean with older definitions
     starts at once and is scanned again in the background -- a cold scan
@@ -440,22 +638,14 @@ def scan_fd(uid, fd, st, content_key=None, start=False):
         return v
     if st.st_size > MAX_SCAN_SIZE:
         return (False, None)
-    with per_uid[uid]:
-        try:
-            r = clamd(b"FILDES", fd, timeout=SCAN_TIMEOUT)
-        except OSError as e:
-            log("clamd not answering: %s" % e)
-            start_clamd()
-            return None
-    if r.endswith(" OK"):
-        verdicts.put(key, False, None)
-        return (False, None)
-    if r.endswith(" FOUND"):
-        sig = r.rsplit(": ", 1)[-1][:-6].strip() or "unknown"
-        verdicts.put(key, True, sig)
-        return (True, sig)
-    log("clamd: %s" % r[:200])
-    return None
+    with scans_lock:
+        job = scans.get(key)
+        if job is None:
+            job = scans[key] = Scan(uid, fd, st, key, pid, shared_wait)
+            threading.Thread(target=job.run, daemon=True).start()
+        if shared_wait and job.deadline is None:
+            job.deadline = time.monotonic() + CLIENT_WAIT
+    return job.wait(job.deadline if shared_wait else None)
 
 
 rescans = []
@@ -799,7 +989,7 @@ def peer(conn):
     return pid, uid, gid
 
 
-def check(uid, kind, hint, fd):
+def check(uid, kind, hint, fd, pid=0):
     """ALLOW, or BLOCK <id> <signature>"""
     st = readable_regular(fd)
     if st is None:
@@ -817,7 +1007,7 @@ def check(uid, kind, hint, fd):
             content_key = ("amsi", uid, sha256_fd(fd))
         except OSError:
             return "ALLOW"
-    v = scan_fd(uid, fd, st, content_key, start=kind != "amsi")
+    v = scan_fd(uid, fd, st, content_key, start=kind != "amsi", pid=pid, shared_wait=True)
     count("scanned")
     if v is None or not v[0]:
         return "ALLOW"
@@ -845,13 +1035,13 @@ def handle_conn(conn, slots):
     fd = None
     try:
         conn.settimeout(15)
-        _, uid, _ = peer(conn)
+        pid, uid, _ = peer(conn)
         msg, fd = recv_fd(conn)
         line = msg.split(b"\n", 1)[0].decode("utf-8", errors="replace")
         verb, _, rest = line.partition(" ")
         if verb == "SCAN1" and fd is not None:
             kind, _, hint = rest.partition(" ")
-            reply = check(uid, kind if kind in KINDS else "file", hint, fd)
+            reply = check(uid, kind if kind in KINDS else "file", hint, fd, pid)
         elif verb == "START1":
             reply = start_scan(uid, rest.strip(), fd)
         elif verb == "PING1":

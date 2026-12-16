@@ -1,3 +1,34 @@
+sg-session (0.1.0-342) unstable; urgency=medium
+
+  * SG Defender keeps ClamAV's definitions loaded while anyone has a Windows
+    session running, as Windows Defender's engine stays resident (GitHub
+    #47): Task Manager and a just-updated browser had waited on every new
+    file's scan while clamd reloaded its definitions after its idle unload
+    (8-12 s, minutes under memory pressure; each file up to wine-sg's 30 s).
+    A session is a signed-in person (logind, UID_MIN and up, not SYSTEM)
+    with Windows programs running (Wine's loader; the wineserver is the
+    machine's, shared); one that starts with clamd unloaded loads it at
+    once. Unloaded after unload_minutes only when no session runs: issue
+    #10's memory goal for idle machines and the login screen is kept.
+  * A start never waits a whole scan time again for a file whose scan is
+    running: one clamd scan per file (per person) is shared by every start
+    that asks while it runs, and all of them wait until 29 s after the first
+    start that asked, then go ahead as before. A scan that timed out (or
+    whose clamd died) is never a verdict: the file is scanned again next
+    time; what a slow scan finds after its start went ahead is told to the
+    person and stops the next start. Files not yet scanned still wait for
+    their scan.
+  * A person's 4 scan slots (clamd's own MaxThreads is 12, for everyone;
+    scans are CPU-bound) are given out in turn to the programs waiting, by
+    process: one program's burst of new DLLs no longer keeps another
+    program's single file waiting behind all of it.
+  * Gate test/defender-resident-test.py with mutants SESSION_IGNORED,
+    NO_PRELOAD, TIMEOUT_CACHED_CLEAN, NOT_SHARED, DEADLINE_PER_START,
+    NO_LATE_NOTICE, UNFAIR; defender-idle-test.py runs with no one signed
+    in (its UNLOADED_WHILE_SCANNING mutant covers the shared scans too).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 15 Dec 2026 20:55:50 -0800
+
 sg-session (0.1.0-341) unstable; urgency=medium
 
   * The login and lock screens' power button offers Sleep (GitHub #48): the

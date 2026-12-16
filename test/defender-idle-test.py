@@ -23,8 +23,8 @@ MUTANTS = {
                        "            continue\n        rss = clamd_rss()"),
     "VERSION_LOADS": ("    if engine[\"unloaded\"] and engine[\"version\"]:     # asking would load it",
                       "    if False:     # asking would load it"),
-    "UNLOADED_WHILE_SCANNING": ("            if engine[\"unloaded\"] or engine[\"inflight\"] or queued",
-                                "            if engine[\"unloaded\"] or queued"),
+    "UNLOADED_WHILE_SCANNING": ("            if engine[\"unloaded\"] or engine[\"inflight\"] or queued or jobs or scans or",
+                                "            if engine[\"unloaded\"] or queued or jobs or"),
     "CONF_IGNORED": ("                if k == \"unload_minutes\":", "                if False:"),
 }
 RC = 0
@@ -73,6 +73,7 @@ def run(T, mutant, procs):
     clog, events, conf = os.path.join(T, "scanned"), os.path.join(T, "events"), os.path.join(T, "defender.conf")
     open(events, "w").close()
     env = dict(os.environ, FAKE_CLAMD_EVENTS=events, FAKE_CLAMD_LOAD="1.0", SG_DEFENDER_CONF=conf,
+               SG_DEFENDER_LOGGED_IN=os.path.join(T, "nobody-signed-in"),
                SG_DEFENDER_STATE=os.path.join(T, "state"), SG_DEFENDER_NOTICES=os.path.join(T, "notices"),
                SG_DEFENDER_HOMES=home, SG_DEFENDER_CLAMD=os.path.join(T, "clamd.sock"), SG_DEFENDER_RUNTIME=run_dir,
                SG_DEFENDER_EXCLUSIONS=os.path.join(T, "exclusions"), SG_DEFENDER_PREFIX=os.path.join(T, "prefix"),
