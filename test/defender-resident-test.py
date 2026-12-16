@@ -121,7 +121,8 @@ def run(T, mutant, procs):
                SG_DEFENDER_SCHEDULE_HOURS="1000", SG_DEFENDER_SCAN_TIMEOUT="4", SG_DEFENDER_ENGINE_CHECK="0.2",
                SG_DEFENDER_WINE_DIR=os.path.join(T, "wine"), SG_DEFENDER_GROUP="sg-no-such-group",
                SG_DEFENDER_IDLE_MINUTES="0.03",       # 1.8 s
-               SG_DEFENDER_CLIENT_WAIT="2", SG_DEFENDER_LOGGED_IN=users)
+               SG_DEFENDER_CLIENT_WAIT="2", SG_DEFENDER_LOGGED_IN=users,
+               SG_DEFENDER_UID_MIN=str(min(os.getuid(), 1000)))    # CI runs this as root
     clamd = subprocess.Popen([sys.executable, os.path.join(HERE, "test", "defender-fake-clamd.py"),
                               env["SG_DEFENDER_CLAMD"], clog], env=env)
     procs.append(clamd)

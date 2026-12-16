@@ -115,6 +115,7 @@ IDLE_UNLOAD = float(ENV("SG_DEFENDER_IDLE_MINUTES", "15")) * 60    # clamd unloa
 CLIENT_WAIT = float(ENV("SG_DEFENDER_CLIENT_WAIT", "29"))   # a start waits this long for its scan (wine-sg gives up at 30)
 SCAN_SLOTS = 4                       # clamd scans at once per person (clamd's own MaxThreads is 12, for everyone)
 LOGGED_IN = ENV("SG_DEFENDER_LOGGED_IN", "/run/systemd/users")    # logind: <uid> while that person is signed in
+UID_MIN = ENV("SG_DEFENDER_UID_MIN", "")    # tests only (run as root in CI); else login.defs' UID_MIN
 CLAMD_STOP = ENV("SG_DEFENDER_CLAMD_STOP")    # test: the command that unloads its own clamd
 MAX_SCAN_SIZE = 256 << 20           # clamd's own limits (MaxFileSize, MaxScanSize) stop well before
 QUARANTINE_MAX_FILE = 512 << 20
@@ -334,6 +335,8 @@ def windows_sessions():
                     first = int(w[1])
     except OSError:
         pass
+    if UID_MIN.isdigit():
+        first = int(UID_MIN)
     try:
         system_uid = pwd.getpwnam(SYSTEM_USER).pw_uid
     except KeyError:
