@@ -17,7 +17,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/sg-lockd-env.XXXXXX")
 trap 'rm -rf "$T"' EXIT INT TERM
 "$CC" -O2 -o "$T/lockd" "$HERE/greeter/sg-lockd.c" 2>"$T/cc.log" || { echo "FAIL  sg-lockd did not build"; cat "$T/cc.log"; exit 1; }
 "$CC" -O2 -DSG_MUTANT_LOCKD_ROOT_ENV -o "$T/lockd-mut" "$HERE/greeter/sg-lockd.c" 2>/dev/null || { echo "FAIL  the mutant did not build"; exit 1; }
-ME=$(id -un)
+# An account other than root, so the test means the same when run as root (CI).
+ME=nobody
+getent passwd "$ME" >/dev/null || ME=daemon
+getent passwd "$ME" >/dev/null || { echo "SKIP: no nobody/daemon account"; exit 77; }
 HOMEDIR=$(getent passwd "$ME" | cut -d: -f6)
 want=$(printf 'USER=%s\nLOGNAME=%s\nHOME=%s' "$ME" "$ME" "$HOMEDIR")
 env() { USER=root LOGNAME=root HOME=/root "$1" --account-env "$ME" 2>/dev/null; }
