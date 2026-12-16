@@ -42,6 +42,31 @@ write_progress() {
     done < "$STATE/plan" | publish progress
 }
 
+# Install now's progress, per update, as Windows Update shows it ("Installing - 40%", then
+# "Installed"): each planned package's state from dpkg -- "done" when the planned version is
+# installed, "now" while dpkg has it unpacked but not configured, "wait" before -- as
+# "<package> <state>" lines (GitHub #43: Install now showed nothing until it was over).
+# One dpkg-query for all of them, each second.
+write_install() {
+    [ -r "$STATE/plan" ] || return 0
+    [ "${SG_MUTANT:-}" = INSTALL_NO_PROGRESS ] && return 0
+    _native=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+    # name[:arch] and version of each planned .deb (name_version_arch.deb, the version's ':' as %3a)
+    _want=$(awk -v nat="$_native" '{ f = $1; sub(/\.deb$/, "", f); n = split(f, p, "_"); if (n < 3) next
+        v = p[2]; gsub(/%3[aA]/, ":", v); name = p[1]; if (p[3] != "all" && p[3] != nat) name = name ":" p[3]
+        print name, v }' "$STATE/plan")
+    [ -n "$_want" ] || return 0
+    # shellcheck disable=SC2046  # one package per word
+    _have=$(dpkg-query -W -f '${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' \
+        $(printf '%s\n' "$_want" | awk '{print $1}') 2>/dev/null)
+    printf '%s\n' "$_want" | awk -F'[ \t]' -v have="$_have" -v nat="$_native" '
+        BEGIN { n = split(have, h, "\n"); for (i = 1; i <= n; i++) { split(h[i], f, "\t"); k = f[1]
+                    sub(":" nat "$", "", k); ver[k] = f[2]; st[k] = f[3] } }
+        { k = $1; sub(":" nat "$", "", k); s = "wait"
+          if (ver[k] == $2) s = (st[k] ~ /^ii/) ? "done" : "now"
+          print $1, s }' | publish install
+}
+
 # apt lists only what is not downloaded yet; asked with an empty archive it
 # lists everything the upgrade needs, so a rerun still shows the whole plan
 make_plan() {
@@ -199,7 +224,7 @@ core_versions() {
 }
 install_now() {
     INSTALLING=1
-    rm -f "$STATE/installed"
+    rm -f "$STATE/installed" "$STATE/install"
     echo installing | publish state
     # an update staged for the next boot would install the same packages again
     if [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then
@@ -207,12 +232,13 @@ install_now() {
         pk offline-cancel || true
     fi
     _before=$(core_versions)
-    ( while :; do write_progress; sleep 1; done ) &
+    ( while :; do write_progress; write_install; sleep 1; done ) &
     WATCH=$!
     log "installing available updates now"
     out=$(pkcon --noninteractive update 2>&1) && rc=0 || rc=$?
     printf '%s\n' "$out"
     kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; WATCH=
+    write_install
     case $rc in
         0|5) ;;
         *) log "installing failed ($rc)"; printf 'failed\t%s\n' "$rc" | publish installed; return "$rc" ;;

@@ -1015,6 +1015,22 @@ with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
     f.write("ready\n")
 code, lines = ctl("updates", "progress")
 check("updates progress: not downloading once ready", "DOWNLOADING no" in lines, lines)
+# Install now, per update (GitHub #43): INSTALL lines while it runs, none once it is over
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "install"), "w") as f:
+    f.write("libfoo1 done\nwine-sg now\nwine-sg-data:amd64 wait\nbogus\n")
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("installing\n")
+code, lines = ctl("updates", "progress")
+check("updates progress while installing: each update installed, installing now or waiting",
+      "INSTALL libfoo1\tdone" in lines and "INSTALL wine-sg\tnow" in lines and "INSTALL wine-sg-data\twait" in lines
+      and "INSTALLING yes" in lines and not any("bogus" in x for x in lines), lines)
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("idle\n")
+code, lines = ctl("updates", "progress")
+check("updates progress: no INSTALL lines once the installation is over", not any(x.startswith("INSTALL ") for x in lines), lines)
+os.unlink(os.path.join(ENV["SG_UPDATE_STATE"], "install"))
+with open(os.path.join(ENV["SG_UPDATE_STATE"], "state"), "w") as f:
+    f.write("ready\n")
 # a package source the last check could not use (sg-apt-sources problems)
 with open(os.path.join(ENV["SG_UPDATE_STATE"], "problems"), "w") as f:
     f.write("packages.mozilla.org\tits signing key has expired\n")

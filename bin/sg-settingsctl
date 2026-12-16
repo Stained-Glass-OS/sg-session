@@ -91,7 +91,8 @@
 #   sg-settingsctl updates
 #       UPDATE <package>\t<installed version>\t<new version>, STAGED yes|no,
 #       DOWNLOAD <package>\t<bytes>\t<bytes downloaded>, DOWNLOADING yes|no
-#   sg-settingsctl updates progress   only the DOWNLOAD/DOWNLOADING/STAGED lines (fast)
+#   sg-settingsctl updates progress   only the DOWNLOAD/DOWNLOADING/STAGED lines (fast); while Install
+#                                     now runs, INSTALL <package>\twait|now|done per update
 #   sg-settingsctl session-start      apply night light and the idle timers
 #                                     (swayidle also locks before any sleep)
 #   sg-settingsctl look [dark|light RRGGBB]   Linux programs follow the user's mode
@@ -1732,6 +1733,16 @@ def update_progress():
     # Install now (GitHub #25): under way, how the last one ended (done | none | failed),
     # and whether what it installed waits for a restart
     out.append("INSTALLING %s" % yn(st == "installing"))
+    # ...and how far it is, per update (GitHub #43): INSTALL name<TAB>wait|now|done
+    if st == "installing":
+        try:
+            with open(os.path.join(state, "install"), encoding="utf-8") as f:
+                for line in f:
+                    p = line.split()
+                    if len(p) == 2 and p[1] in ("wait", "now", "done"):
+                        out.append("INSTALL %s\t%s" % (p[0].split(":", 1)[0], p[1]))
+        except OSError:
+            pass
     try:
         with open(os.path.join(state, "installed"), encoding="utf-8") as f:
             res = f.read().split("\t")[0].strip()

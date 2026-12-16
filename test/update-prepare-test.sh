@@ -228,4 +228,45 @@ OUT
         [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
     fi
 done
+# Install now's progress per update (GitHub #43): while PackageKit installs, each planned update's
+# state from dpkg -- "now" while unpacked and not configured, "wait" before, "done" once its
+# planned version is installed (beta's version has an epoch: 2%3a1.0 in the file name).
+# Mutant SG_MUTANT=INSTALL_NO_PROGRESS publishes none.
+cat > "$T/bin/apt-get" <<'W'
+#!/bin/sh
+echo "'http://x/a.deb' alpha_1.0_amd64.deb 3000 SHA256:0"
+echo "'http://x/b.deb' beta_2%3a1.0_all.deb 5000 SHA256:0"
+W
+cat > "$T/bin/dpkg" <<'W'
+#!/bin/sh
+[ "$1" = --print-architecture ] && echo amd64
+W
+cat > "$T/bin/dpkg-query" <<'W'
+#!/bin/sh
+case "$*" in *Status-Abbrev*) cat "$T/dq" ;; esac
+W
+cat > "$T/bin/pkcon" <<'W'
+#!/bin/sh
+case "$*" in
+*" update"*|update)
+    printf 'alpha\t1.0\tiU \nbeta\t2:0.9\tii \n' > "$T/dq"; sleep 2.2
+    cp "$SG_UPDATE_STATE/install" "$T/mid-install" 2>/dev/null
+    printf 'alpha\t1.0\tii \nbeta\t2:1.0\tii \n' > "$T/dq" ;;
+esac
+exit 0
+W
+chmod +x "$T/bin/apt-get" "$T/bin/dpkg" "$T/bin/dpkg-query" "$T/bin/pkcon"
+for mutant in "" INSTALL_NO_PROGRESS; do
+    rm -rf "$T/state" "$T/mid-install" "$T/reboot-required"; mkdir -p "$T/state"
+    printf 'alpha\t0.9\tii \nbeta\t2:0.9\tii \n' > "$T/dq"
+    T="$T" SG_REBOOT_REQUIRED="$T/reboot-required" SG_MUTANT="$mutant" sh "$HERE/bin/sg-update-prepare" --install-now >/dev/null 2>&1
+    mid=$(cat "$T/mid-install" 2>/dev/null | tr '\n' ';'); end=$(cat "$T/state/install" 2>/dev/null | tr '\n' ';')
+    ok=0; [ "$mid" = "alpha now;beta wait;" ] && [ "$end" = "alpha done;beta done;" ] && ok=1
+    if [ -z "$mutant" ]; then
+        [ $ok = 1 ] && echo "PASS  install now publishes each update's state: installing, waiting, then installed (GitHub #43)" \
+            || { echo "FAIL  install progress: during '$mid', after '$end'"; RC=1; }
+    else
+        [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
+    fi
+done
 exit $RC
