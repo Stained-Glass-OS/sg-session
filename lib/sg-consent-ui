@@ -40,6 +40,12 @@ while [ ! -e "/tmp/.X11-unix/X$N" ] && [ "$_w" -lt 100 ]; do sleep 0.1; _w=$((_w
 DISPLAY=":$N"
 XAUTHORITY="$XDIR/Xauthority"
 export DISPLAY XAUTHORITY
+# Its Wine's displays are this X server's, not the session's: every Wine process shares one
+# wineserver, and without a set of its own the prompt's Wine read the monitors the session's
+# Wine wrote -- the session's main display, its taskbar -- and came out the wrong size (wine-sg
+# 8920, ledger i1596). Windows' sign-in screen has its own session's displays too.
+SG_DISPLAY_SET=consent
+export SG_DISPLAY_SET
 # Not exec: the cookie goes when the prompt does.
 # at the display scale the screen recommends (the machine's account never
 # picks one): on a high-resolution screen it was a small box (sg-common.sh)

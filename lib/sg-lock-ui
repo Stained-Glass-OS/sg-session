@@ -34,6 +34,12 @@ while [ ! -e "/tmp/.X11-unix/X$N" ] && [ "$_w" -lt 100 ]; do sleep 0.1; _w=$((_w
 DISPLAY=":$N"
 XAUTHORITY="$XDIR/Xauthority"
 export DISPLAY XAUTHORITY
+# Its Wine's displays are this X server's, not the session's: every Wine process shares one
+# wineserver, and without a set of its own the lock screen's Wine read the monitors the session's
+# Wine wrote -- the session's main display, its taskbar -- and came out the wrong size (wine-sg
+# 8920, ledger i1596). Windows' sign-in screen has its own session's displays too.
+SG_DISPLAY_SET=lock
+export SG_DISPLAY_SET
 # The monitors its one screen spans, kept up to date while it runs: the greeter puts
 # the sign-in on the main display (SG_LOCK_MAIN, from sg-lockd) and the picture on
 # each (GitHub #49). Wine reads the file by its Z: path.

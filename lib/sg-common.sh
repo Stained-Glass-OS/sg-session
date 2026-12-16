@@ -837,14 +837,18 @@ if r:
 }
 
 # The lock screen's display scale: the user's (SG_LOCK_SCALE, from sg-lockd),
-# else the screen's recommended one (sg_ui_scale). Exports SG_LOGPIXELS, or
-# leaves it unset at 100%.   sg_lock_scale [x]
+# else the screen's recommended one (sg_ui_scale). Exports SG_LOGPIXELS --
+# 96 at 100% too: the lock screen's Wine has its own displays (wine-sg 8920),
+# one monitor the size of its whole X screen, whose recommended scale is not
+# the user's (125% over two 1080p heads).   sg_lock_scale [x]
 sg_lock_scale() {
     unset SG_LOGPIXELS
     case "${SG_LOCK_SCALE:-}" in
     ''|*[!0-9]*) sg_ui_scale "${1:-}" ;;
     *)
-        if [ "$SG_LOCK_SCALE" -gt 100 ] && [ "$SG_LOCK_SCALE" -le 500 ]; then
+        _ls_min=100
+        [ -n "${SG_MUTANT_LOCK_100_UNSET:-}" ] && _ls_min=101
+        if [ "$SG_LOCK_SCALE" -ge "$_ls_min" ] && [ "$SG_LOCK_SCALE" -le 500 ]; then
             SG_LOGPIXELS=$(( SG_LOCK_SCALE * 96 / 100 ))
             export SG_LOGPIXELS
         fi ;;

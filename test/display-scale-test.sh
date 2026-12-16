@@ -218,19 +218,23 @@ lockpub() {   # LIB PERCENT: what the session published
     run "$1" "export DISPLAY=:sg-test XDG_RUNTIME_DIR=$T SG_LOCKSCREEN_DIR=$T/lock; sg_linux_scale $2"
     cat "$T/lock/$(id -un).scale" 2>/dev/null || echo none
 }
-lockui() {   # LIB SG_LOCK_SCALE: SG_LOGPIXELS as the lock UI is given it (a 2736x1824 screen)
+lockui() {   # LIB SG_LOCK_SCALE [CODE]: SG_LOGPIXELS as the lock UI is given it (a 2736x1824 screen)
     fresh
     rm -rf "$T/drm"; mkdir -p "$T/drm/card0-eDP-1"
     echo connected > "$T/drm/card0-eDP-1/status"; printf '2736x1824\n' > "$T/drm/card0-eDP-1/modes"
-    run "$1" "SG_DRM_SYSFS=$T/drm; ${2:+SG_LOCK_SCALE=$2;} sg_lock_scale x; echo \"\${SG_LOGPIXELS:-none}\""
+    run "$1" "SG_DRM_SYSFS=$T/drm; ${3:-} ${2:+SG_LOCK_SCALE=$2;} sg_lock_scale x; echo \"\${SG_LOGPIXELS:-none}\""
 }
 p1=$(lockpub "$LIB" 150); p2=$(lockpub "$LIB" 100)
 [ "$p1" = 150 ] && [ "$p2" = 100 ] && pass "the session publishes its scale for the lock screen: 150, then 100" \
     || fail "the published scale: '$p1', '$p2' (want 150, 100)"
 u1=$(lockui "$LIB" 150); u2=$(lockui "$LIB" 100); u3=$(lockui "$LIB" "")
-[ "$u1" = 144 ] && [ "$u2" = none ] && [ "$u3" = 168 ] \
-    && pass "the lock screen at the user's scale: 150% picked -> 144, 100% picked -> none (not the screen's 175%), none published -> the screen's 168" \
-    || fail "the lock screen's scale: user 150 '$u1', user 100 '$u2', none '$u3' (want 144, none, 168)"
+[ "$u1" = 144 ] && [ "$u2" = 96 ] && [ "$u3" = 168 ] \
+    && pass "the lock screen at the user's scale: 150% picked -> 144, 100% picked -> 96 (not the screen's 175%), none published -> the screen's 168" \
+    || fail "the lock screen's scale: user 150 '$u1', user 100 '$u2', none '$u3' (want 144, 96, 168)"
+# the lock screen's own displays (wine-sg 8920) are one monitor over every head, with a
+# recommended scale of its own: 100% must be said, not left to it
+u4=$(lockui "$LIB" 100 "SG_MUTANT_LOCK_100_UNSET=1;")
+[ "$u4" = none ] && pass "MUTANT LOCK_100_UNSET caught (100% picked -> none)" || fail "MUTANT LOCK_100_UNSET not caught: '$u4'"
 
 # --- mutants: the checks above catch each --------------------------------------------------
 mutant() {   # NAME SED CHECK
