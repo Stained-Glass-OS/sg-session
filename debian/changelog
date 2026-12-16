@@ -1,3 +1,10 @@
+sg-session (0.1.0-347) unstable; urgency=medium
+
+  * CI: GitHub Actions on their Node.js 24 versions (checkout v5, cache v5, upload-artifact v6);
+    GitHub warned on every run that the Node 20 ones are deprecated.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Wed, 16 Dec 2026 08:38:50 -0800
+
 sg-session (0.1.0-346) unstable; urgency=medium
 
   * Install now's progress per update (GitHub #43): while PackageKit installs, sg-update-prepare

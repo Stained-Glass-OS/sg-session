@@ -31,7 +31,7 @@ jobs:
       image: ghcr.io/stained-glass-os/debian:trixie
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
@@ -58,7 +58,7 @@ jobs:
       # determines it, so the ~35-minute build only reruns when wine-sg's
       # version, patch series or build script changes.
       - name: Check out wine-sg
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: Stained-Glass-OS/wine-sg
           path: _deps/wine-sg
@@ -68,7 +68,7 @@ jobs:
       # passes, so a failing gate threw away a 35-minute build every time.
       - name: Restore wine-sg
         id: wine-sg-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: /opt/wine-sg
           key: wine-sg-opt-${{ runner.os }}-${{ hashFiles('_deps/wine-sg/wine-version', '_deps/wine-sg/patches/**', '_deps/wine-sg/build.sh') }}
@@ -86,7 +86,7 @@ jobs:
 
       - name: Save wine-sg
         if: steps.wine-sg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: /opt/wine-sg
           key: ${{ steps.wine-sg-cache.outputs.cache-primary-key }}
@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: session-logs
           path: test/tmp/log/
@@ -123,7 +123,7 @@ jobs:
       image: ghcr.io/stained-glass-os/debian:trixie
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build dependencies
         run: |
@@ -138,7 +138,7 @@ jobs:
       - name: Collect package
         run: mkdir -p dist && cp ../sg-session_*.deb dist/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: sg-session-deb
           path: dist/*.deb
