@@ -1008,6 +1008,18 @@ test-keyring-recover-mutants:
 	    if sh test/keyring-recover-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
 	    echo "mutant $$m killed"; done
 
+# sg-keyring introduces itself to gnome-keyring before reading a keyring's
+# property: a first-message read can abort the daemon and leave the keyring
+# locked after sign-in (ledger i1646). A stand-in Secret Service on the
+# gate's bus refuses reads from clients it does not know yet.
+.PHONY: test-keyring-order test-keyring-order-mutants
+test-keyring-order:
+	@sh test/keyring-order-test.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
+test-keyring-order-mutants:
+	@for m in FIRSTREAD; do \
+	    if sh test/keyring-order-test.sh --mutant $$m >/dev/null 2>&1; then echo "mutant $$m survived"; exit 1; fi; \
+	    echo "mutant $$m killed"; done
+
 .PHONY: test-pamcheck
 # Console shadow (E1 pattern A): a real FreeRDP client asks for "shadow" and
 # views -- or, after the console's yes on its secure surface, controls -- a

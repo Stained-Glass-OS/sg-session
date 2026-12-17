@@ -1,3 +1,17 @@
+sg-session (0.1.0-349) unstable; urgency=medium
+
+  * The login keyring no longer locks after sign-in (ledger i1646): sg-keyring status, run at
+    every sign-in by the "saved passwords" notice, read the login collection's Locked property
+    as its first message. gnome-keyring 48 registers a client in an idle its message filter
+    queues, and GLib's main loop can run the call first: the getter fails without an error,
+    GLib aborts the daemon, and systemd restarts it with the keyring locked. sg-keyring now
+    reads the service's Collections first (answered without the client) and asks the
+    collection only after that answer; recover/reset do the same before OpenSession.
+    keyring-order-test (stand-in Secret Service; mutant FIRSTREAD); keyring-test asks through
+    sg-keyring instead of a bare gdbus Get.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Wed, 16 Dec 2026 16:59:13 -0800
+
 sg-session (0.1.0-348) unstable; urgency=medium
 
   * The lock screen and the consent prompt have their own displays (ledger i1596, wine-sg 8920):

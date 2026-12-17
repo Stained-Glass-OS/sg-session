@@ -35,7 +35,7 @@ pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; RC=1; }
 skip() { echo "SKIP: $*"; exit 77; }
 
-for t in gnome-keyring-daemon secret-tool dbus-run-session gdbus cc; do
+for t in gnome-keyring-daemon secret-tool dbus-run-session gdbus cc pkg-config; do
     command -v "$t" >/dev/null || skip "needs $t (gnome-keyring, libsecret-tools, dbus, libglib2.0-bin, a C compiler)"
 done
 ls /usr/lib/*/security/pam_gnome_keyring.so >/dev/null 2>&1 || skip "needs pam_gnome_keyring (libpam-gnome-keyring)"
@@ -66,6 +66,12 @@ cc -O2 $DEF -o "$T/sg-rdp-pamcheck" "$HERE/greeter/sg-rdp-pamcheck.c" -lpam || s
 cc -O2 $DEF -o "$T/sg-password-change" "$HERE/greeter/sg-password-change.c" -lpam || skip "cannot build sg-password-change"
 # shellcheck disable=SC2086
 cc -O2 $DEF -o "$T/sg-keyring-first" "$HERE/greeter/sg-keyring-first.c" || skip "cannot build sg-keyring-first"
+# the keyring's state, asked as the sign-in notice asks it (a bare first-message
+# Properties.Get of the collection, gdbus call's, can abort gnome-keyring 48:
+# test/keyring-order-test.sh)
+# shellcheck disable=SC2046
+cc -O2 -o "$T/sg-keyring" "$HERE/greeter/sg-keyring.c" $(pkg-config --cflags --libs gio-2.0) -lpam \
+    || skip "cannot build sg-keyring (libglib2.0-dev)"
 
 # session.sh PASSWORD STOPFILE BUSFILE: a session bus with a keyring daemon
 # opened by PASSWORD at its start, until STOPFILE. PASSWORD "-": the daemon as
@@ -111,9 +117,7 @@ in_session() {
         DBUS_SESSION_BUS_ADDRESS="$(cat "$T/$_n.bus")" timeout 15 "$@"
 }
 locked() { # NAME RUNTIME [sudo -u USER] -> true / false / error
-    in_session "$@" -- gdbus call --session --dest org.freedesktop.secrets \
-        --object-path /org/freedesktop/secrets/collection/login --method org.freedesktop.DBus.Properties.Get \
-        org.freedesktop.Secret.Collection Locked 2>&1 | sed -n 's/.*<\(true\|false\)>.*/\1/p'
+    in_session "$@" -- "$T/sg-keyring" status 2>/dev/null | sed -n 's/^locked$/true/p; s/^open$/false/p'
 }
 
 # --- 1. the first sign-in: a session's keyring ---------------------------------

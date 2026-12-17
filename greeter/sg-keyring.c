@@ -115,14 +115,79 @@ static GVariant *call( GDBusConnection *bus, const char *path, const char *iface
                                         G_DBUS_CALL_FLAGS_NONE, 30000, NULL, err );
 }
 
+/* Introduce ourselves to the keyring daemon before anything else.
+ *
+ * gnome-keyring (48) learns of a client from a message filter that queues
+ * its bookkeeping as a high-priority idle in the main loop; the call itself
+ * goes to another idle. GLib's main loop checks sources with its lock
+ * dropped, so the call can run first -- and a collection's or item's
+ * property read by a client the daemon does not know yet fails without an
+ * error: GLib aborts the daemon ("gkd_secret_service_get_pkcs11_session:
+ * assertion 'client' failed", "invoke_get_property_in_idle_cb: assertion
+ * failed: (error != NULL)"), and systemd restarts it with the login keyring
+ * locked -- every saved password gone until the next sign-in. This ran at
+ * every sign-in (the notice's status check), its first message such a read.
+ *
+ * So the first message reads the service object's own Collections property,
+ * which the daemon answers without knowing the client; once that answer is
+ * here, the daemon's main loop has queued our bookkeeping ahead of anything
+ * we send next, at a higher priority. *has_login (when asked): the login
+ * keyring is among those it lists. -2: no Secret Service, -1: no answer. */
+static int g_registered;
+
+static int introduce( GDBusConnection *bus, gboolean *has_login )
+{
+    GError *err = NULL;
+    GVariant *v, *inner;
+    GVariantIter it;
+    const char *path;
+    int ret;
+
+    if (has_login) *has_login = FALSE;
+    v = call( bus, SERVICE_PATH, "org.freedesktop.DBus.Properties", "Get",
+              g_variant_new( "(ss)", "org.freedesktop.Secret.Service", "Collections" ), "(v)", &err );
+    if (!v)
+    {
+        ret = err && (g_error_matches( err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN ) ||
+                      g_error_matches( err, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER ) ||
+                      g_error_matches( err, G_DBUS_ERROR, G_DBUS_ERROR_SPAWN_FAILED )) ? -2 : -1;
+        g_clear_error( &err );
+        return ret;
+    }
+    g_registered = 1;
+    g_variant_get( v, "(v)", &inner );
+    if (has_login && g_variant_is_of_type( inner, G_VARIANT_TYPE( "ao" ) ))
+    {
+        g_variant_iter_init( &it, inner );
+        while (g_variant_iter_next( &it, "&o", &path ))
+            if (!strcmp( path, LOGIN_PATH )) *has_login = TRUE;
+    }
+    g_variant_unref( inner );
+    g_variant_unref( v );
+    return 0;
+}
+
 /* 1 locked, 0 open, -1 no login keyring, -2 no Secret Service */
 static int login_locked( GDBusConnection *bus )
 {
     GError *err = NULL;
-    GVariant *v = call( bus, LOGIN_PATH, "org.freedesktop.DBus.Properties", "Get",
-                        g_variant_new( "(ss)", "org.freedesktop.Secret.Collection", "Locked" ), "(v)", &err );
+    GVariant *v;
+    gboolean has_login;
     int ret;
 
+#ifndef SG_MUTANT_KEYRING_FIRSTREAD
+    /* (once known to the daemon, the collection itself is asked: reset
+     * waits for it to go) */
+    if (!g_registered)
+    {
+        if ((ret = introduce( bus, &has_login )) < 0) return ret;
+        if (!has_login) return -1;
+    }
+#else
+    (void)has_login;
+#endif
+    v = call( bus, LOGIN_PATH, "org.freedesktop.DBus.Properties", "Get",
+              g_variant_new( "(ss)", "org.freedesktop.Secret.Collection", "Locked" ), "(v)", &err );
     if (!v)
     {
         ret = err && (g_error_matches( err, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN ) ||
@@ -319,7 +384,13 @@ int main( int argc, char **argv )
         }
         rc = 0;
     }
-    else rc = !strcmp( cmd, "recover" ) ? do_recover( bus ) : do_reset( bus );
+    else
+    {
+#ifndef SG_MUTANT_KEYRING_FIRSTREAD
+        introduce( bus, NULL );   /* before OpenSession: its session is the client's */
+#endif
+        rc = !strcmp( cmd, "recover" ) ? do_recover( bus ) : do_reset( bus );
+    }
     fflush( stdout );
     g_object_unref( bus );
     return rc;

@@ -2267,6 +2267,23 @@ machines get it with apt upgrade.
   only "The password you use to log in to your computer no longer matches
   that of your login keyring". Gate: `make test-keyring-recover` (mutant
   KEYRING_NOCHECK).
+- **Never make a Secret Service client's first message a collection or item
+  property read** (Properties.Get/GetAll on /org/freedesktop/secrets/
+  collection/... or aliases/...). gnome-keyring 48 registers a client in a
+  high-priority idle queued by a message filter, the call goes to another
+  idle, and GLib's main loop checks sources with its lock dropped -- the call
+  can run first; the getter then fails without a GError and GLib aborts the
+  daemon (`gkd_secret_service_get_pkcs11_session: assertion 'client'
+  failed`, `invoke_get_property_in_idle_cb: (error != NULL)`). systemd
+  restarts it with the login keyring LOCKED: every saved password gone until
+  the next sign-in (next83 iso-test, ledger i1646: sg-keyring status at the
+  Run key, ~6 s after sign-in). sg-keyring first reads the service object's
+  Collections (answered without the client) and only then the collection.
+  libsecret clients (Wine's Credential Manager, secret-tool, browsers) start
+  with the service object and are safe; `gdbus call` of a collection
+  property is not (tests use `sg-keyring status`). Reproduced on a private
+  bus by hammering first-message Gets on aliases/default (crash within
+  ~30 s). Gate: `make test-keyring-order` (mutant FIRSTREAD).
 - `passwd` in a terminal works natively (common-password). Wine's
   `net.exe` has no `net user`, so that is no path to a password.
 
