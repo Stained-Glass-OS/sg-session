@@ -17,7 +17,7 @@
 # (its 30 s ran out behind the lock screen), is shown again after it.
 #
 #   SG_REBOOT_REQUIRED  SG_RESTART_SEEN  SG_BOOT_ID  SG_RESTART_NOTICE_CMD
-#   SG_LOCK_STATUS_CMD   for the test
+#   SG_LOCK_STATUS_CMD  SG_UPDATE_STATE   for the test
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
@@ -35,6 +35,12 @@ locked() {
     return 1
 }
 locked && exit 0
+# Not while updates are being installed (Settings > Updates' Install now): a new kernel's
+# install step writes the file halfway through, and the notice came up while the rest was
+# still installing -- its "Restart now" did nothing then (the package system holds the
+# restart off while it works; GitHub #50). As Windows Update, the restart is asked for once
+# the installing has ended: the next run after it shows it.
+[ "$(cat "${SG_UPDATE_STATE:-/run/sg-update}/state" 2>/dev/null)" = installing ] && exit 0
 printf '%s\n' "$boot" > "$SEEN" 2>/dev/null || exit 0
 (
     if [ -n "${SG_RESTART_NOTICE_CMD:-}" ]; then

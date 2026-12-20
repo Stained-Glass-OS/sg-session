@@ -1,3 +1,41 @@
+sg-session (0.1.0-350) unstable; urgency=medium
+
+  * The sign-in screen on monitors of different sizes (GitHub #52): on a 1440p monitor beside a
+    1080p one it showed no sign-in at all after the 12-18 update -- only a box of the picture in
+    the middle of the 1440p monitor (Enter, the password and Enter still signed in). Since #49
+    its one window covered Wine's whole virtual screen, but Wine gives each monitor its own scale
+    (125% beside 100%): a window across both had no consistent size, the compositor cut it down
+    to a box, and the sign-in, centred on the whole, fell outside it. As Windows' LogonUI it now
+    covers the main display with the sign-in and each other display with a picture window of its
+    own (no monitors file: the boot sign-in screen; the lock screen keeps its one window over its
+    own X screen). sg-login-ui gives each of the sign-in screen's X servers an id
+    (SG_DISPLAY_SERVER; wine-sg 8923): its Wine reads its own X server's displays, not the ones the
+    last session's Wine recorded -- after a session that arranged the monitors otherwise and
+    signed out, the windows sat where that session's monitors had been. VM gate sg-image
+    test/signin-heads-test.sh (1920x1080 + 2560x1440, both orders, after a session): 0.1.0-349
+    fails all three, as does mutant -DSG_MUTANT_GREETER_BOOT_SPAN.
+  * The boot logo in the middle of every monitor (GitHub #51a): with two monitors of different
+    sizes the diamond sat 320 px right and 180 px low on both (a 1440p one beside a 1080p one):
+    the theme took the middle as Window.GetX() + Window.GetWidth() / 2, and without a display's
+    number Plymouth's GetX() is the smallest display's offset in its canvas, GetWidth() the
+    canvas's width. The middle is now the canvas's, which is every display's (Plymouth centres
+    each display in it). QA VM, 1920x1080 + 2560x1440 at boot: the diamond's centre was
+    1279,719 / 1599,899, now 960,540 / 1280,720. The initrds are made again on upgrade.
+  * One boot menu entry per kernel, all called "Stained Glass OS" (GitHub #51b): Setup named the
+    entry of the kernel it installed TOKEN-TOKEN-VERSION.conf ("Stained Glass OS"); kernel-install
+    later made TOKEN-VERSION.conf for the same kernel ("Stained Glass OS 0.1", os-release's
+    PRETTY_NAME), and the old one stayed beside it and was never removed with its kernel. Setup
+    now names it TOKEN-VERSION.conf; on upgrade sg-boot-splash removes a doubled entry where the
+    other is (else renames it) and gives our kernels' entries one title; a new kernel's entry gets
+    it too (91-sg-recovery). boot-splash-test (new steps; mutants ENTRY_DUPLICATES, ENTRY_TITLES).
+  * The restart notice waits for the updates to finish installing (GitHub #50): a new kernel's
+    install step writes /run/reboot-required halfway through Install now, and the notice came up
+    while the rest was still installing -- its "Restart now" did nothing then. As Windows
+    Update, it is shown once the installing has ended. restart-notify-test (new steps; mutant
+    SHOWN-WHILE-INSTALLING).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 19 Dec 2026 22:51:36 -0800
+
 sg-session (0.1.0-349) unstable; urgency=medium
 
   * The login keyring no longer locks after sign-in (ledger i1646): sg-keyring status, run at

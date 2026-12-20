@@ -84,6 +84,64 @@ sh "$HERE/bin/sg-boot-splash" recovery-entry "$E/loader/entries/debian-6.12.3.co
     && pass "a twin written normally leaves no .tmp" || fail "after a normal write: $(ls "$E/loader/entries" | tr '\n' ' ')"
 rm -f "$E/loader/entries/debian-6.12.3.conf" "$E/loader/entries/debian-6.12.3-recovery.conf"
 
+# GitHub #51: Setup's entry for the kernel it installed was TOKEN-TOKEN-VERSION.conf, titled
+# "Stained Glass OS"; kernel-install made TOKEN-VERSION.conf ("Stained Glass OS 0.1") for the same
+# kernel later, and the old one stayed: the same kernel twice in the boot menu. On upgrade
+# (apply): the doubled one goes where the other is, else takes its name; our kernels' entries are
+# all "Stained Glass OS"; a new kernel's entry (kernel-install's plugin) is too.
+echo stained-glass > "$T/token"; export SG_ENTRY_TOKEN_FILE="$T/token"
+dup_setup() {
+    rm -f "$E"/loader/entries/stained-glass-*
+    for v in 6.12.50 6.12.40; do
+        printf 'title Stained Glass OS
+version %s
+linux /stained-glass/%s/vmlinuz
+options %s
+' "$v" "$v" "$OLD" \
+            > "$E/loader/entries/stained-glass-stained-glass-$v.conf"
+    done
+    printf 'title Stained Glass OS (recovery mode)
+options x
+' > "$E/loader/entries/stained-glass-stained-glass-6.12.50-recovery.conf"
+    printf 'title      Stained Glass OS 0.1
+version    6.12.50
+linux      /stained-glass/6.12.50/linux
+options    %s
+' "$OLD" \
+        > "$E/loader/entries/stained-glass-6.12.50.conf"
+}
+ours() { ls "$E/loader/entries" | grep '^stained-glass-' | LC_ALL=C sort | tr '\n' ' '; }
+dup_setup; sh "$HERE/bin/sg-boot-splash" apply
+[ "$(ours)" = "stained-glass-6.12.40-recovery.conf stained-glass-6.12.40.conf stained-glass-6.12.50-recovery.conf stained-glass-6.12.50.conf " ] \
+    && pass "Setup's doubled entry: gone where kernel-install's is for the same kernel, renamed where not; twins follow" \
+    || fail "entries after the upgrade: $(ours)"
+grep -q '^linux /stained-glass/6.12.40/vmlinuz$' "$E/loader/entries/stained-glass-6.12.40.conf" 2>/dev/null \
+    && pass "...the renamed one still starts its kernel" || fail "6.12.40: $(cat "$E/loader/entries/stained-glass-6.12.40.conf" 2>&1)"
+t=$(for f in "$E"/loader/entries/stained-glass-*.conf; do sed -n 's/^title[[:space:]]*//p' "$f"; done | sort -u | tr '\n' ';')
+[ "$t" = "Stained Glass OS;Stained Glass OS (recovery mode);" ] && pass "every entry of ours is \"Stained Glass OS\" (and its recovery twin)" \
+    || fail "titles: $t"
+grep -qx 'title      Stained Glass OS 0.1 (recovery mode)' "$E/loader/entries/debian-6.12.1-recovery.conf" \
+    && pass "another token's entries keep their titles" || fail "debian-6.12.1: $(grep title "$E/loader/entries/debian-6.12.1-recovery.conf")"
+printf 'title      Stained Glass OS 0.1
+version    6.12.60
+linux      /stained-glass/6.12.60/linux
+options    %s
+' "$c" \
+    > "$E/loader/entries/stained-glass-6.12.60.conf"
+KERNEL_INSTALL_LAYOUT=bls KERNEL_INSTALL_BOOT_ROOT="$E" KERNEL_INSTALL_ENTRY_TOKEN=stained-glass sh "$T/plugin" add 6.12.60 /x
+grep -qx 'title      Stained Glass OS' "$E/loader/entries/stained-glass-6.12.60.conf" \
+    && grep -qx 'title      Stained Glass OS (recovery mode)' "$E/loader/entries/stained-glass-6.12.60-recovery.conf" \
+    && pass "kernel-install: a new kernel's entry is \"Stained Glass OS\" too" || fail "new kernel: $(grep -h title "$E"/loader/entries/stained-glass-6.12.60*.conf | tr '\n' ';')"
+rm -f "$E"/loader/entries/stained-glass-6.12.60*
+for m in ENTRY_DUPLICATES ENTRY_TITLES; do
+    dup_setup; SG_MUTANT=$m sh "$HERE/bin/sg-boot-splash" apply
+    t=$(for f in "$E"/loader/entries/stained-glass-*.conf; do sed -n 's/^title[[:space:]]*//p' "$f"; done | sort -u | tr '\n' ';')
+    if [ "$(ours)" = "stained-glass-6.12.40-recovery.conf stained-glass-6.12.40.conf stained-glass-6.12.50-recovery.conf stained-glass-6.12.50.conf " ] \
+        && [ "$t" = "Stained Glass OS;Stained Glass OS (recovery mode);" ]; then fail "MUTANT $m not caught"
+    else pass "MUTANT $m caught"; fi
+done
+rm -f "$E"/loader/entries/stained-glass-*; unset SG_ENTRY_TOKEN_FILE
+
 # mutant: without the quiet arguments added, the gate must fail
 sed 's/^        line="\$line \$a "$/        :/' "$HERE/bin/sg-boot-splash" > "$T/mut"
 grep -q '^        :$' "$T/mut" || fail "the mutant did not apply"

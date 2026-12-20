@@ -7,8 +7,13 @@
 Window.SetBackgroundTopColor(0.063, 0.063, 0.078);
 Window.SetBackgroundBottomColor(0.063, 0.063, 0.078);
 
-cx = Window.GetX() + Window.GetWidth() / 2;
-cy = Window.GetY() + Window.GetHeight() / 2;
+# The middle of the screen. Plymouth draws on one canvas the size of the largest display and
+# centres each display in it, so the canvas's middle is the middle of every display. Not
+# Window.GetX() + Window.GetWidth() / 2: without a display's number GetX() is the smallest
+# display's offset in that canvas and GetWidth() the canvas's width -- on a 1440p monitor
+# beside a 1080p one the diamond sat 320 px right and 180 px low on both (GitHub #51).
+cx = Window.GetWidth() / 2;
+cy = Window.GetHeight() / 2;
 
 # The splash at the display scale the screen recommends, as the session
 # picks it (sg-common.sh sg_scale_for: the shorter side over 1080, to 25%

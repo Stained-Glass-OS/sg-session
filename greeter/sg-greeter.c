@@ -118,11 +118,40 @@ static RECT g_mon[8], g_main;
  * (David 2026-12-15, a monitor that dropped and came back). The virtual screen is the whole
  * X screen whichever X server's monitors Wine has: the session's span the same layout. */
 static int g_sx, g_sy;
+/* No monitors file: the sign-in screen at boot (and a lock screen without one), on the X server
+ * the compositor runs for it, where Wine sees every real monitor. As Windows' LogonUI, the
+ * window with the sign-in covers the main (primary) display and each other display gets the
+ * picture in a window of its own (backdrops below). One window over the whole virtual screen
+ * cannot work there: Wine gives each monitor its own scale (a 1440p monitor beside a 1080p one
+ * is 125% beside 100%), so a window across both had no consistent size -- the compositor cut
+ * the 3584x1152 window down to a box in the middle of the 1440p monitor and the sign-in, centred
+ * on the whole, fell outside it: no sign-in at all (GitHub #52, after #49's covering). */
+static BOOL no_monitors_file( void )
+{
+    const char *path = getenv( "SG_LOCK_MONITORS" );
+    return !path || !*path;
+}
 static void screen_rect( int *x, int *y, int *w, int *h )
 {
 #ifdef SG_MUTANT_GREETER_PRIMARY_SIZE
     *x = *y = 0; *w = GetSystemMetrics( SM_CXSCREEN ); *h = GetSystemMetrics( SM_CYSCREEN );
     return;
+#endif
+#ifndef SG_MUTANT_GREETER_BOOT_SPAN
+    if (no_monitors_file())
+    {
+        static const POINT origin = { 0, 0 };
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoA( MonitorFromPoint( origin, MONITOR_DEFAULTTOPRIMARY ), &mi ) &&
+            mi.rcMonitor.right > mi.rcMonitor.left && mi.rcMonitor.bottom > mi.rcMonitor.top)
+        {
+            *x = mi.rcMonitor.left;
+            *y = mi.rcMonitor.top;
+            *w = mi.rcMonitor.right - mi.rcMonitor.left;
+            *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+            return;
+        }
+    }
 #endif
     *x = GetSystemMetrics( SM_XVIRTUALSCREEN );
     *y = GetSystemMetrics( SM_YVIRTUALSCREEN );
@@ -331,6 +360,118 @@ static void prepare_picture( void )
     free( src );
 }
 
+/* ---- the other displays ------------------------------------------------ */
+
+/* Each display other than the main one, when Wine sees them (no monitors file): a window of
+ * its own showing the picture -- sharp behind the curtain, blurred after, as the main one --
+ * that never takes the focus; a click on it lifts the curtain like a click on the main one. */
+#define MAX_BACK 7
+static HWND g_main_hwnd, g_back[MAX_BACK];
+static RECT g_back_rc[MAX_BACK];
+static HBITMAP g_back_sharp[MAX_BACK], g_back_blur[MAX_BACK];
+static int g_nback;
+
+struct monlist { RECT rc[MAX_BACK]; int n; };
+static BOOL CALLBACK other_monitor( HMONITOR m, HDC dc, LPRECT rc, LPARAM lp )
+{
+    struct monlist *l = (struct monlist *)lp;
+    MONITORINFO mi = { sizeof(mi) };
+    (void)dc; (void)rc;
+    if (GetMonitorInfoA( m, &mi ) && !(mi.dwFlags & MONITORINFOF_PRIMARY) && l->n < MAX_BACK &&
+        mi.rcMonitor.right - mi.rcMonitor.left >= 64 && mi.rcMonitor.bottom - mi.rcMonitor.top >= 64)
+        l->rc[l->n++] = mi.rcMonitor;
+    return TRUE;
+}
+
+static void back_pictures( int i )
+{
+    const char *path = getenv( "SG_LOCK_PICTURE" ), *signin = getenv( "SG_LOCK_SIGNIN" );
+    int w = g_back_rc[i].right - g_back_rc[i].left, h = g_back_rc[i].bottom - g_back_rc[i].top;
+    int tw = w / 24 > 8 ? w / 24 : 8, th = h / 24 > 8 ? h / 24 : 8;
+    BYTE *src, *bits, *tiny;
+    UINT sw, sh;
+
+    if (g_back_sharp[i]) { DeleteObject( g_back_sharp[i] ); g_back_sharp[i] = NULL; }
+    if (g_back_blur[i]) { DeleteObject( g_back_blur[i] ); g_back_blur[i] = NULL; }
+    if (!path || !*path) path = getenv( "SG_LOCK_DEFAULT_PICTURE" );
+    if (!path || !*path) path = "/usr/share/stained-glass/wallpapers/stained-glass.jpg";
+    if (!(src = load_picture( path, &sw, &sh ))) return;
+    if ((g_back_sharp[i] = make_dib( w, h, &bits ))) resample( src, sw, sh, bits, w, h, 256 );
+    if (!(signin && !strcmp( signin, "0" )) && (tiny = malloc( (size_t)tw * th * 4 )))
+    {
+        resample( src, sw, sh, tiny, tw, th, 150 );
+        if ((g_back_blur[i] = make_dib( w, h, &bits ))) resample( tiny, tw, th, bits, w, h, 256 );
+        free( tiny );
+    }
+    free( src );
+}
+
+/* the backdrops as the displays are now: made, moved, or closed */
+static void sync_backdrops( void )
+{
+    struct monlist l = { .n = 0 };
+    int i;
+
+#ifndef SG_MUTANT_GREETER_BOOT_SPAN
+    if (no_monitors_file()) EnumDisplayMonitors( NULL, NULL, other_monitor, (LPARAM)&l );
+#endif
+    for (i = 0; i < MAX_BACK; i++)
+    {
+        if (i < l.n && g_back[i] && EqualRect( &l.rc[i], &g_back_rc[i] )) continue;
+        if (g_back[i]) { DestroyWindow( g_back[i] ); g_back[i] = NULL; }
+        if (g_back_sharp[i]) { DeleteObject( g_back_sharp[i] ); g_back_sharp[i] = NULL; }
+        if (g_back_blur[i]) { DeleteObject( g_back_blur[i] ); g_back_blur[i] = NULL; }
+        if (i >= l.n) continue;
+        g_back_rc[i] = l.rc[i];
+        back_pictures( i );
+        g_back[i] = CreateWindowExA( WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "SgGreeterBack", "", WS_POPUP,
+                                     l.rc[i].left, l.rc[i].top, l.rc[i].right - l.rc[i].left,
+                                     l.rc[i].bottom - l.rc[i].top, NULL, NULL, GetModuleHandleA( NULL ), NULL );
+        if (g_back[i]) ShowWindow( g_back[i], SW_SHOWNOACTIVATE );
+    }
+    g_nback = l.n;
+}
+
+static void lift_curtain( HWND hwnd );
+
+static LRESULT CALLBACK back_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+    int i;
+    for (i = 0; i < MAX_BACK && g_back[i] != hwnd; i++) ;
+    switch (msg)
+    {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint( hwnd, &ps );
+        HBITMAP b = i < MAX_BACK ? (g_curtain ? g_back_sharp[i] : g_back_blur[i]) : NULL;
+        if (i < MAX_BACK && !b) b = g_back_sharp[i];
+        if (b)
+        {
+            HDC mem = CreateCompatibleDC( dc );
+            HGDIOBJ old = SelectObject( mem, b );
+            BitBlt( dc, ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right - ps.rcPaint.left,
+                    ps.rcPaint.bottom - ps.rcPaint.top, mem, ps.rcPaint.left, ps.rcPaint.top, SRCCOPY );
+            SelectObject( mem, old );
+            DeleteDC( mem );
+        }
+        else FillRect( dc, &ps.rcPaint, g_bg );
+        EndPaint( hwnd, &ps );
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MOUSEWHEEL:
+        if (g_main_hwnd) lift_curtain( g_main_hwnd );
+        return 0;
+    }
+    return DefWindowProcA( hwnd, msg, wp, lp );
+}
+
 static void format_clock( char *time_text, int tcch, char *date_text, int dcch )
 {
     SYSTEMTIME st;
@@ -435,6 +576,7 @@ static void lift_curtain( HWND hwnd )
     g_curtain = FALSE;
     show_form( hwnd, TRUE );
     InvalidateRect( hwnd, NULL, TRUE );
+    for (int i = 0; i < MAX_BACK; i++) if (g_back[i]) InvalidateRect( g_back[i], NULL, FALSE );
     SetFocus( g_focus_want ? g_focus_want : g_user );
     UpdateWindow( hwnd );
 }
@@ -965,6 +1107,7 @@ static void fit_screen( HWND hwnd )
 #ifdef SG_MUTANT_GREETER_FIXED_SIZE
     return;
 #endif
+    sync_backdrops();
     screen_rect( &sx, &sy, &sw, &sh );
     if (sw <= 0 || sh <= 0) return;
     /* the same size and the same monitors in it: nothing to do */
@@ -1121,6 +1264,9 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     wc.hbrBackground = g_bg;
     wc.lpszClassName = "SgGreeter";
     RegisterClassA( &wc );
+    wc.lpfnWndProc   = back_proc;
+    wc.lpszClassName = "SgGreeterBack";
+    RegisterClassA( &wc );
 
     screen_rect( &g_sx, &g_sy, &g_sw, &g_sh );
     sw = g_sw;
@@ -1135,6 +1281,8 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
      * something. WS_POPUP so it carries no caption or border. */
     hwnd = CreateWindowExA( 0, "SgGreeter", "Sign in", WS_POPUP | WS_CLIPCHILDREN,
                             g_sx, g_sy, sw, sh, NULL, NULL, inst, NULL );
+    g_main_hwnd = hwnd;
+    sync_backdrops();   /* the picture on the other displays */
 
     cx = sw / 2;
     cy = sh / 2 - 60;

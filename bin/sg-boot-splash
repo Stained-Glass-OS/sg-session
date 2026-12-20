@@ -19,8 +19,8 @@
 # read-only medium) are left alone. Never fatal: a failure leaves a machine
 # that boots as it did.
 #
-# SG_ESP, SG_KERNEL_CMDLINE, SG_PLYMOUTHD_CONF, SG_THEME_DIR: other places,
-# for the gate. SG_NO_INITRD=1: do not make initrds again.
+# SG_ESP, SG_KERNEL_CMDLINE, SG_PLYMOUTHD_CONF, SG_THEME_DIR, SG_ENTRY_TOKEN_FILE: other
+# places, for the gate. SG_NO_INITRD=1: do not make initrds again.
 #
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 David Hamner and the Stained Glass OS contributors
@@ -38,6 +38,43 @@ esp() {
     if [ -n "$_br" ] && ls "$_br/loader/entries" >/dev/null 2>&1; then echo "$_br"; return; fi
     command -v bootctl >/dev/null 2>&1 || return 1
     bootctl --print-boot-path 2>/dev/null || bootctl --print-esp-path 2>/dev/null
+}
+
+# Our kernels' boot entries (TOKEN-*.conf; /etc/kernel/entry-token) are called what Setup calls
+# them, "Stained Glass OS"; kernel-install names a later kernel's after os-release's PRETTY_NAME
+# ("Stained Glass OS 0.1"), so after an update the menu had both names (GitHub #51). The boot
+# menu tells two kernels apart by their versions.
+TOKEN_FILE=${SG_ENTRY_TOKEN_FILE:-/etc/kernel/entry-token}
+TITLE="Stained Glass OS"
+token() { _t=$(cat "$TOKEN_FILE" 2>/dev/null); echo "${_t:-stained-glass}"; }
+title_entry() {
+    _tk=$(token)
+    case "${1##*/}" in "$_tk"-*) ;; *) return 0 ;; esac
+    case "$1" in *-recovery.conf|*-live.conf) return 0 ;; esac
+    [ -f "$1" ] && grep -q '^title[[:space:]]' "$1" || return 0
+    [ "$(sed -n 's/^title[[:space:]]*//p' "$1" | head -1)" = "$TITLE" ] && return 0
+    sed -i "s/^title[[:space:]].*/title      $TITLE/" "$1"
+}
+# Setup before 0.1.0-351 named the kernel it installed TOKEN-TOKEN-VERSION.conf (the image's
+# entry is TOKEN-VERSION.conf already): kernel-install later made TOKEN-VERSION.conf for the
+# same kernel and the old one stayed beside it -- the same kernel twice in the boot menu, and
+# never removed with its kernel (GitHub #51). It goes where the other is, else takes its name.
+dedupe() {
+    _tk=$(token)
+    for _e in "$1/loader/entries/$_tk-$_tk"-*.conf; do
+        [ -f "$_e" ] || continue
+        case "$_e" in *-recovery.conf|*-live.conf) continue ;; esac
+        _rest=${_e##*/"$_tk-$_tk"-}
+        _rest=${_rest%.conf}
+        _ver=${_rest%%+*}
+        rm -f "${_e%.conf}-recovery.conf"
+        _have=0
+        for _o in "$1/loader/entries/$_tk-$_ver.conf" "$1/loader/entries/$_tk-$_ver+"*.conf; do [ -f "$_o" ] && _have=1; done
+        if [ "$_have" = 1 ]; then rm -f "$_e"
+        else mv -f "$_e" "$1/loader/entries/$_tk-$_rest.conf"; fi
+    done
+    for _t in "$1/loader/entries/$_tk-$_tk"-*-recovery.conf; do [ -f "$_t" ] && rm -f "$_t"; done
+    return 0
 }
 
 # the quiet arguments added to a command line, the loud ones it had dropped
@@ -127,12 +164,14 @@ apply() {
 # (also after a kernel on trial has started well: systemd-bless-boot's drop-in)
 entries() {
     if E=$(esp) && [ -d "$E/loader/entries" ]; then
+        [ "${SG_MUTANT:-}" = ENTRY_DUPLICATES ] || dedupe "$E"
         for e in "$E"/loader/entries/*.conf; do
             [ -f "$e" ] || continue
             case "$e" in *-live.conf|*-recovery.conf) continue ;; esac
             # sg-snapshot's own entries (restore points, undo, the conversion)
             # are left as it makes them: no twin, the conversion not quiet
             case "${e##*/}" in Sg-*|sg-*) continue ;; esac
+            [ "${SG_MUTANT:-}" = ENTRY_TITLES ] || title_entry "$e"
             opts=$(sed -n 's/^options[[:space:]]*//p' "$e" | head -1)
             if [ -n "$opts" ]; then
                 new=$(quiet_line "$opts")
@@ -166,7 +205,7 @@ initrds() {
 case "${1:-}" in
 apply) apply ;;
 entries) entries ;;
-recovery-entry) [ $# -eq 2 ] && recovery_entry "$2" ;;
+recovery-entry) [ $# -eq 2 ] && { title_entry "$2"; recovery_entry "$2"; } ;;
 *) echo "usage: sg-boot-splash apply | entries | recovery-entry FILE" >&2; exit 2 ;;
 esac
 exit 0

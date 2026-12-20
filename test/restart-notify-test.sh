@@ -15,8 +15,9 @@ printf '#!/bin/sh\necho shown >> "%s/shown"\n' "$T" > "$T/show"; chmod +x "$T/sh
 echo boot-1 > "$T/boot_id"
 echo "OK unlocked" > "$T/lockstate"
 printf '#!/bin/sh\ncat "%s/lockstate"\n' "$T" > "$T/status"; chmod +x "$T/status"
+mkdir -p "$T/upd"
 run() {
-    SG_REBOOT_REQUIRED="$T/reboot-required" SG_RESTART_SEEN="$T/state/seen" SG_BOOT_ID="$T/boot_id" \
+    SG_UPDATE_STATE="$T/upd" SG_REBOOT_REQUIRED="$T/reboot-required" SG_RESTART_SEEN="$T/state/seen" SG_BOOT_ID="$T/boot_id" \
         SG_RESTART_NOTICE_CMD="$T/show" SG_LOCK_STATUS_CMD="$T/status" sh "${1:-$HERE/lib/sg-restart-notify}"
     sleep 0.3
 }
@@ -40,11 +41,22 @@ echo boot-4 > "$T/boot_id"; run; sleep 0.5; run
 printf '#!/bin/sh\necho shown >> "%s/shown"\n' "$T" > "$T/show"
 echo "OK unlocked" > "$T/lockstate"; run
 [ "$(n)" = 5 ] && pass "...and is shown again after the unlock" || fail "after the unlock: shown $(n) times"
+# while Install now is installing (a new kernel's step wrote reboot-required halfway, GitHub #50):
+# not yet -- once the installing has ended
+echo boot-6 > "$T/boot_id"; echo installing > "$T/upd/state"; run; run
+[ "$(n)" = 5 ] && pass "updates still installing: the restart notice waits" || fail "shown while the updates were installing ($(n))"
+echo idle > "$T/upd/state"; run
+[ "$(n)" = 6 ] && pass "...and is shown once the installing has ended" || fail "after the installing ended: shown $(n) times"
+sed '/\/state" 2>\/dev\/null)" = installing \] && exit 0$/d' "$HERE/lib/sg-restart-notify" > "$T/mutinst"
+cmp -s "$T/mutinst" "$HERE/lib/sg-restart-notify" && fail "the installing mutant did not change anything"
+echo boot-7 > "$T/boot_id"; echo installing > "$T/upd/state"; run "$T/mutinst"
+[ "$(n)" = 7 ] && pass "MUTANT SHOWN-WHILE-INSTALLING caught" || fail "MUTANT SHOWN-WHILE-INSTALLING not caught"
+echo idle > "$T/upd/state"
 # mutant: shown while locked
 sed 's/^locked \&\& exit 0$/:/' "$HERE/lib/sg-restart-notify" > "$T/mutlock"
 cmp -s "$T/mutlock" "$HERE/lib/sg-restart-notify" && fail "the lock mutant did not change anything"
-echo boot-5 > "$T/boot_id"; echo "OK locked" > "$T/lockstate"; run "$T/mutlock"
-[ "$(n)" = 6 ] && pass "MUTANT SHOWN-WHILE-LOCKED caught" || fail "MUTANT SHOWN-WHILE-LOCKED not caught"
+echo boot-5b > "$T/boot_id"; echo "OK locked" > "$T/lockstate"; run "$T/mutlock"
+[ "$(n)" = 8 ] && pass "MUTANT SHOWN-WHILE-LOCKED caught" || fail "MUTANT SHOWN-WHILE-LOCKED not caught"
 echo "OK unlocked" > "$T/lockstate"
 # the kernel-install plugin
 P="$HERE/kernel/93-sg-reboot-required.install"

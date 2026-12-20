@@ -715,7 +715,13 @@ for e in "$S"/loader/entries/*.conf "$S"/loader/install/*.conf; do
     [ -f "$e" ] || continue
     case "$e" in *-live.conf) continue ;; esac
     base=${e##*/}
-    dest="$B/loader/entries/$TOKEN-${base#debian-}"
+    # the image's entries are named TOKEN-VERSION.conf (Debian's, debian-VERSION.conf): the
+    # installed one is TOKEN-VERSION.conf, the name kernel-install gives that kernel's -- as
+    # TOKEN-TOKEN-VERSION.conf it stood beside the one kernel-install made for the same kernel
+    # later, a second "Stained Glass OS" in the boot menu (GitHub #51)
+    base=${base#debian-}
+    base=${base#"$TOKEN"-}
+    dest="$B/loader/entries/$TOKEN-$base"
     sed -e "s#^\(linux\|initrd\) /debian/#\1 /$TOKEN/#" \
         -e "s#^options \(.*\)\$#options root=PARTUUID=$ROOT_PARTUUID rootflags=subvol=@ rw \1#" \
         -e 's/^title .*/title Stained Glass OS/' "$e" > "$dest"
