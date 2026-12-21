@@ -1,3 +1,18 @@
+sg-session (0.1.0-351) unstable; urgency=medium
+
+  * The consent prompt on several monitors (ledger i1631): it is centred on the display the
+    requesting window is on, else on the requester's main display, as Windows' consent
+    prompt -- it was centred on the whole screen, across the seam between two monitors.
+    sg-consent-ui writes the monitors (as the lock screen's) and reads the requester's main
+    display; sg-elevate takes --window "X Y" (wine-sg 8941's relay; sg-elevate.features
+    "window") into the request as SG_REQUEST_WINDOW, which the broker checks and hands the
+    prompt (SG_CONSENT_WINDOW). Only where the prompt goes: who answers it, its timeout and its
+    input are unchanged. Gate test/consent-heads-test.sh (make test-consent-heads): PASS, also
+    under unshare -r; mutants CONSENT_ACROSS_SEAM and CONSENT_IGNORES_WINDOW FAIL. QA VM (two
+    heads 1920x1080 + 1280x1024, wine-sg 8941): the prompt on the requester's head, either one.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sun, 20 Dec 2026 22:47:19 -0800
+
 sg-session (0.1.0-350) unstable; urgency=medium
 
   * The sign-in screen on monitors of different sizes (GitHub #52): on a 1440p monitor beside a

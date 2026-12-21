@@ -857,6 +857,23 @@ static void unstage(struct staged *st)
 
 struct consent_ui { pid_t pid; int to, from; };
 
+/* Where the requesting window is (i1631): sg-elevate's SG_REQUEST_WINDOW, "x y" -- its centre in
+ * ten-thousandths of the requester's screen -- for the prompt to go on that window's display, as
+ * Windows' consent prompt does. Only where the prompt goes; this request's, or empty. */
+static char g_request_window[16];
+
+static void request_window(char **envp, int envc)
+{
+    int i, x, y, used = 0;
+    g_request_window[0] = 0;
+    for (i = 0; i < envc; i++) {
+        if (strncmp(envp[i], "SG_REQUEST_WINDOW=", 18)) continue;
+        if (sscanf(envp[i] + 18, "%5d %5d%n", &x, &y, &used) == 2 && !envp[i][18 + used] &&
+            x >= 0 && x <= 10000 && y >= 0 && y <= 10000)
+            snprintf(g_request_window, sizeof(g_request_window), "%d %d", x, y);
+    }
+}
+
 static int consent_ui_start(struct consent_ui *ui, const struct surface *sf, const char *mode,
                             const char *requester, const char *program, const struct staged *st)
 {
@@ -872,6 +889,12 @@ static int consent_ui_start(struct consent_ui *ui, const struct surface *sf, con
         /* the compositor's control socket: the prompt tells it where its windows
          * are, for the dimmed picture of the desktop round them (GitHub #37) */
         setenv("SG_LOCK_CONTROL", sf->control, 1);
+#ifndef SG_MUTANT_BROKER_DROPS_WINDOW
+        if (g_request_window[0] && (!strcmp(mode, "admin") || !strcmp(mode, "cred")))
+            setenv("SG_CONSENT_WINDOW", g_request_window, 1);
+        else
+#endif
+            unsetenv("SG_CONSENT_WINDOW");
         /* i1099 (c): the copies this account made of what it cannot read, for
          * the prompt to check the signature of: SG_CONSENT_COPYn (the copy) for
          * SG_CONSENT_COPYn_OF (the name in the command). Only the broker's. */
@@ -1786,6 +1809,7 @@ int main(void)
         envp[envc] = NULL; argv[argc] = NULL;
         /* which descriptor is the program (sg-elevate's SG_REQUEST_IMAGE, i1099) */
         request_fds(envp, envc, &errfd, &second, &third, &image, &doc);
+        request_window(envp, envc);
         {
             if (image >= 0 && cwd[0] == '@') { close(image); image = -1; }
             if (doc >= 0 && cwd[0] == '@') { close(doc); doc = -1; }

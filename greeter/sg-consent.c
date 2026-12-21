@@ -801,6 +801,61 @@ static DWORD WINAPI secure_rect_thread( void *arg )
     return 0;
 }
 
+/* Where the panel goes (i1631). The prompt's X server is one screen over every monitor (a
+ * rootful Xwayland the size of the whole layout), so its Wine has one monitor; centred on it, the
+ * panel sat across the seam between two monitors. As Windows' consent prompt, it goes centred on
+ * the display the requesting window is on, else on the main display. sg-consent-ui writes where
+ * each monitor is (SG_LOCK_MONITORS: "x y w h name" lines, as the lock screen's), names the
+ * requester's main display (SG_LOCK_MAIN) and passes where the requesting window's centre is
+ * (SG_CONSENT_WINDOW: "x y" in ten-thousandths of the requester's screen, from the broker's
+ * request). The file is in the layout's pixels and this program may be scaled (sg_ui_scale):
+ * both go through the screen's share. With nothing usable: the middle of the whole screen. */
+static void panel_place( int sw, int sh, int pw, int ph, int *px, int *py )
+{
+    const char *path = getenv( "SG_LOCK_MONITORS" ), *want = getenv( "SG_LOCK_MAIN" ), *win = getenv( "SG_CONSENT_WINDOW" );
+    RECT mon[8], *on = NULL;
+    char line[128], name[64];
+    int x, y, w, h, n = 0, i, lw = 0, lh = 0, cx, cy;
+    FILE *f;
+
+    *px = (sw - pw) / 2;
+    *py = (sh - ph) / 2;
+#ifdef SG_MUTANT_CONSENT_ACROSS_SEAM
+    return;
+#endif
+    if (!path || !*path || !(f = fopen( path, "r" ))) return;
+    while (n < 8 && fgets( line, sizeof(line), f ))
+    {
+        name[0] = 0;
+        if (sscanf( line, "%d %d %d %d %63s", &x, &y, &w, &h, name ) < 4 || w < 64 || h < 64 || x < 0 || y < 0 ||
+            x > 65536 || y > 65536 || w > 65536 || h > 65536) continue;
+        SetRect( &mon[n], x, y, x + w, y + h );
+        if (x + w > lw) lw = x + w;
+        if (y + h > lh) lh = y + h;
+        if (!on && want && *want && !strcmp( name, want )) on = &mon[n];
+        n++;
+    }
+    fclose( f );
+    if (!n || sw <= 0 || sh <= 0) return;
+    /* the requesting window's display, when it is on one */
+#ifndef SG_MUTANT_CONSENT_IGNORES_WINDOW
+    if (win && sscanf( win, "%d %d", &cx, &cy ) == 2 && cx >= 0 && cx <= 10000 && cy >= 0 && cy <= 10000)
+    {
+        POINT pt = { (LONG)((long long)cx * lw / 10000), (LONG)((long long)cy * lh / 10000) };
+        for (i = 0; i < n; i++) if (PtInRect( &mon[i], pt )) { on = &mon[i]; break; }
+    }
+#endif
+    /* else the main display; not named or not among them: the one at the layout's top-left, else the first */
+    for (i = 0; !on && i < n; i++) if (!mon[i].left && !mon[i].top) on = &mon[i];
+    if (!on) on = &mon[0];
+    x = (int)((long long)on->left * sw / lw);
+    y = (int)((long long)on->top * sh / lh);
+    w = (int)((long long)(on->right - on->left) * sw / lw);
+    h = (int)((long long)(on->bottom - on->top) * sh / lh);
+    *px = x + (w > pw ? (w - pw) / 2 : 0);
+    *py = y + (h > ph ? (h - ph) / 2 : 0);
+}
+
 int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
 {
     WNDCLASSA wc = {0};
@@ -871,8 +926,7 @@ int WINAPI WinMain( HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show )
     RegisterClassA( &wc );
 
     ph = g_cred_mode ? PANEL_H_CRED : PANEL_H_ADMIN;
-    px = (sw - PANEL_W) / 2;
-    py = (sh - ph) / 2;
+    panel_place( sw, sh, PANEL_W, ph, &px, &py );
     SetRect( &g_panel_rc, px, py, px + PANEL_W, py + ph );
 
     g_main = CreateWindowExA( WS_EX_TOPMOST, "SgConsent", g_shadow_mode ? "Remote Desktop request" :

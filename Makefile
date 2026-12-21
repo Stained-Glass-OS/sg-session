@@ -927,6 +927,11 @@ test-greeter-sleep:
 test-greeter-monitors:
 	@sh test/greeter-monitors-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
 
+# The consent prompt over several monitors: on the requesting window's display, else the main one (i1631).
+.PHONY: test-consent-heads
+test-consent-heads:
+	@sh test/consent-heads-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+
 .PHONY: test-greeter-clock
 test-greeter-clock:
 	@sh test/greeter-clock-test.sh; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]

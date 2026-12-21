@@ -6,7 +6,7 @@
  * which the broker sets up; nothing of the session's display is passed. It has no privilege of its own -- every decision is the broker's,
  * on the secure surface, and the program runs as SYSTEM only after consent.
  *
- * Usage:  sg-elevate [--ready FILE] [--code FILE] [--wine] [--] PROGRAM [ARG...]
+ * Usage:  sg-elevate [--ready FILE] [--code FILE] [--window "X Y"] [--wine] [--] PROGRAM [ARG...]
  *
  * --ready FILE: the broker's answer goes into FILE as soon as it comes --
  * "0" launched, "1" declined, "2" failed -- while this waits on for the
@@ -20,6 +20,10 @@
  * --code FILE: the elevated program's full exit code goes into FILE, in
  * decimal, when it ends (a Unix exit status keeps only eight bits: REAPER's
  * 1223 was 199). Supported when sg-elevate.features says "code".
+ * --window "X Y": where the requesting window's centre is, in ten-thousandths
+ * of the session's screen, for the consent prompt to come up on that window's
+ * display, as Windows' does (i1631); only where the prompt goes. Supported
+ * when sg-elevate.features says "window".
  *
  * Copyright (C) 2026 Stained Glass OS contributors
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -95,13 +99,14 @@ int main(int argc, char **argv)
 
     if (!sockpath) sockpath = "/run/stained-glass-broker/broker.sock";
     int wine_mode = 0;
-    const char *ready = NULL, *code_file = NULL;
+    const char *ready = NULL, *code_file = NULL, *window = NULL;
     first = 1;
     if (argc > first + 1 && !strcmp(argv[first], "--ready")) { ready = argv[first + 1]; first += 2; }
     if (argc > first + 1 && !strcmp(argv[first], "--code")) { code_file = argv[first + 1]; first += 2; }
+    if (argc > first + 1 && !strcmp(argv[first], "--window")) { window = argv[first + 1]; first += 2; }
     if (argc > first && !strcmp(argv[first], "--wine")) { wine_mode = 1; first++; }
     if (argc > first && !strcmp(argv[first], "--")) first++;
-    if (argc <= first) { fprintf(stderr, "usage: sg-elevate [--wine] [--] PROGRAM [ARG...]\n"); return 2; }
+    if (argc <= first) { fprintf(stderr, "usage: sg-elevate [--ready FILE] [--code FILE] [--window \"X Y\"] [--wine] [--] PROGRAM [ARG...]\n"); return 2; }
 
     if (!getcwd(cwd, sizeof(cwd))) strcpy(cwd, "/");
 
@@ -114,6 +119,14 @@ int main(int argc, char **argv)
         for (i = 0; pass[i]; i++) {
             const char *v = getenv(pass[i]);
             if (v) { char kv[4200]; snprintf(kv, sizeof(kv), "%s=%s", pass[i], v); off = put(blob, off, sizeof(blob), kv); }
+        }
+    }
+    if (window) {
+        int x, y, used = 0;
+        if (sscanf(window, "%5d %5d%n", &x, &y, &used) == 2 && !window[used] && x >= 0 && x <= 10000 && y >= 0 && y <= 10000) {
+            char kv[48];
+            snprintf(kv, sizeof(kv), "SG_REQUEST_WINDOW=%d %d", x, y);
+            off = put(blob, off, sizeof(blob), kv);
         }
     }
     /* "Run with debugging" (sg-debug-run): the elevated program logs too, into

@@ -46,6 +46,28 @@ export DISPLAY XAUTHORITY
 # 8920, ledger i1596). Windows' sign-in screen has its own session's displays too.
 SG_DISPLAY_SET=consent
 export SG_DISPLAY_SET
+# The monitors its one screen spans, as the lock screen's (sg-lock-ui): the prompt goes on the
+# display the requesting window is on (SG_CONSENT_WINDOW, from the broker), else on the
+# requester's main display (published by their session, as sg-lockd reads it), as Windows'
+# consent prompt; centred on the whole screen it sat across the seam (i1631). The first
+# layout is in place before the prompt starts.
+if [ -z "${SG_MUTANT_CONSENT_NO_MONITORS:-}" ] && command -v wlr-randr >/dev/null 2>&1; then
+    sg_lock_monitors "$XDIR/monitors" "$SG_LOCK_PRIV" </dev/null >/dev/null 2>&1 &
+    _mon_pid=$!
+    _w=0
+    while [ ! -s "$XDIR/monitors" ] && [ "$_w" -lt 30 ]; do sleep 0.1; _w=$((_w + 1)); done
+    SG_LOCK_MONITORS="Z:$XDIR/monitors"
+    export SG_LOCK_MONITORS
+fi
+unset SG_LOCK_MAIN
+case "$mode:$requester" in
+(admin:*[!A-Za-z0-9._-]*|cred:*[!A-Za-z0-9._-]*|admin:|cred:) ;;
+(admin:*|cred:*)
+    _main=$(head -c 64 "${SG_LOCKSCREEN_DIR:-/var/lib/stained-glass/lockscreen}/$requester.main" 2>/dev/null | head -n 1)
+    case "$_main" in ''|*[!A-Za-z0-9._-]*) ;; *) SG_LOCK_MAIN=$_main; export SG_LOCK_MAIN ;; esac ;;
+esac
+if printf '%s\n' "${SG_CONSENT_WINDOW:-}" | grep -qx '[0-9]\{1,5\} [0-9]\{1,5\}'; then export SG_CONSENT_WINDOW
+else unset SG_CONSENT_WINDOW; fi
 # Not exec: the cookie goes when the prompt does.
 # at the display scale the screen recommends (the machine's account never
 # picks one): on a high-resolution screen it was a small box (sg-common.sh)
@@ -53,5 +75,6 @@ sg_ui_scale x
 wine "${SG_LIBEXEC:-/usr/libexec/stained-glass}/sg-consent64.exe" /consent "$mode" "$requester" "$program" \
     2>>"${SG_LOG_DIR:-/tmp}/consent-ui.log"
 rc=$?
+[ -n "${_mon_pid:-}" ] && kill "$_mon_pid" 2>/dev/null
 rm -rf "$XDIR"
 exit $rc
