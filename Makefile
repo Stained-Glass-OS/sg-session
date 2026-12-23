@@ -586,7 +586,7 @@ lint:
 		echo "shellcheck not installed; skipping (advisory)"; \
 	fi
 
-test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit test-greeter-sleep test-elevate-image test-elevate-prefix test-elevate-doc
+test: lint test-linuxappenv test-deskcomp-start test-firmware-retry test-session test-notify-helper test-polkit-keeper test-codesign-roots-hook test-calendar-keeper test-helper-count test-wineserver-start test-consent-describe test-greeter-clock test-greeter-fit test-greeter-sleep test-elevate-image test-elevate-prefix test-elevate-doc
 
 # The session's polkit agent and the broker's polkit path, on a private bus
 # with a stand-in polkitd: pkexec's request through the consent (mutants: the
@@ -675,6 +675,12 @@ test-codesign-roots-hook:
 test-calendar-keeper:
 	@sh test/calendar-keeper-test.sh
 	@! sh test/calendar-keeper-test.sh --mutant NOKEEP >/dev/null && echo "PASS  mutant NOKEEP caught"
+
+# The shell's helpers come back however often the desktop restarts.
+.PHONY: test-helper-count
+test-helper-count:
+	@sh test/helper-count-test.sh
+	@! SG_MUTANT_HELPER_COUNT_KEPT=1 sh test/helper-count-test.sh >/dev/null && echo "PASS  mutant SG_MUTANT_HELPER_COUNT_KEPT caught"
 
 # The machine's wineserver starts only once a left-over server is gone.
 .PHONY: test-wineserver-start

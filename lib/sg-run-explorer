@@ -267,7 +267,7 @@ _sgtoasthost=""
 grep -qa SgLinuxNotifications "${SG_WINE_DIR:-/opt/wine-sg}/lib/wine/x86_64-windows/windows.ui.dll" 2>/dev/null && _sgtoasthost=1
 # The shell's helpers, kept running while the desktop is there (sg_keep_running):
 # started now, and again within seconds of one dying or the shell's restart --
-# at most SG_HELPER_RESTARTS times each, so one that cannot run is let be.
+# at most SG_HELPER_RESTARTS times each for one shell, so one that cannot run is let be.
 sg_helper() {   # NAME COUNTVAR CMD...
     _hn=$1 _hv=$2
     shift 2
@@ -324,6 +324,13 @@ sg_shell_helpers() {
                 for _h in sg-deskcomp sg-start64.exe sg-netflyout64.exe sg-battery64.exe sg-volume64.exe sg-notify64.exe sg-dictate64.exe sg-sni-bridge sg-sni64.exe sg-notify-bridge sg-xembed-tray; do
                     pkill -u "$(id -u)" -x "$(printf '%.15s' "$_h")" 2>/dev/null
                 done
+                # and counted anew: over the whole session, the tenth restart of the
+                # desktop was the last with a Start menu and tray icons (Wine's own
+                # gray menu came up instead; David 2026-12-23)
+                if [ -z "${SG_MUTANT_HELPER_COUNT_KEPT:-}" ]; then
+                    _n_dc=0 _n_start=0 _n_net=0 _n_bat=0 _n_vol=0 _n_ntf=0 _n_cal=0
+                    _n_pk=0 _n_sni=0 _n_xet=0 _n_ntb=0 _n_dic=0
+                fi
                 sleep 1
             fi
             [ -n "$_now" ] && _shell=$_now

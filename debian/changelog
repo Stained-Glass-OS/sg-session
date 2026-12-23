@@ -1,3 +1,12 @@
+sg-session (0.1.0-352) unstable; urgency=medium
+
+  * The Start menu and the tray icons come back however often the desktop restarts: the limit on
+    starting a helper again (10) was counted over the whole session, so after the tenth restart of
+    the desktop they stayed away and Wine's own gray Start menu came up. It counts for one shell now.
+    helper-count-test (mutant SG_MUTANT_HELPER_COUNT_KEPT).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Wed, 23 Dec 2026 12:22:34 -0800
+
 sg-session (0.1.0-351) unstable; urgency=medium
 
   * The consent prompt on several monitors (ledger i1631): it is centred on the display the
