@@ -22,6 +22,7 @@
 #   sg-dictate --download                 fetch the speech model (asks sg-speechd)
 #   sg-dictate --remove                   remove it again (administrators)
 #   sg-dictate --serve                    sg-speechd: root, one per connection
+#   sg-dictate --settle                   its units': a download that ended without a word is not going on
 #
 # Privacy: audio is held in memory only while it is recognised, nothing heard
 # or typed is logged, and nothing but the explicit model download touches the
@@ -671,16 +672,48 @@ def meter(path, device, seconds):
     return 0
 
 
+INTERRUPTED = "it was interrupted. Try again; it carries on where it stopped."
+
+
+def download_running():
+    """Whether someone holds fetch_model's lock: the kernel lets go of it
+    however that process ends."""
+    import fcntl
+    try:
+        with open(os.path.join(sgspeech.MODEL_DIR, ".lock")) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+
+
+def status_fields():
+    try:
+        with open(STATUS) as f:
+            return dict(line.rstrip("\n").split(" ", 1) for line in f if " " in line)
+    except OSError:
+        return {}
+
+
+def settle():
+    """sg-speechd@.service after it stopped, sg-speechd.socket at boot: a
+    download that a power cut or a kill ended is not going on. The status
+    file, which the Control Panel reads, says so; what was downloaded stays."""
+    if status_fields().get("STATE") == "downloading" and not sgspeech.model_downloaded() and not download_running():
+        write_status(state="failed", message=INTERRUPTED)
+    return 0
+
+
 def read_status():
     """MODEL installed | missing | downloading DONE TOTAL | failed MESSAGE."""
     if sgspeech.model_installed():
         return "MODEL installed"
-    try:
-        with open(STATUS) as f:
-            fields = dict(line.rstrip("\n").split(" ", 1) for line in f if " " in line)
-    except OSError:
-        fields = {}
+    fields = status_fields()
     state = fields.get("STATE", "missing")
+    if state == "downloading" and not download_running():
+        return "MODEL failed " + INTERRUPTED
     if state == "downloading":
         return "MODEL downloading %s %s" % (fields.get("DONE", "0"), fields.get("TOTAL", sgspeech.TOTAL_BYTES))
     if state == "failed":
@@ -847,7 +880,7 @@ def fetch_model(progress, skip_if_packaged=False):
             progress(done, total)
 
     finished = False
-    message = "it was interrupted. Try again; it carries on where it stopped."
+    message = INTERRUPTED
     try:
         report(0)
         for name, _, _ in sgspeech.FILES:   # what an earlier version left half done
@@ -1074,6 +1107,8 @@ def main():
         return local_or_ask(["remove"])
     if mode == "--serve":
         return serve()
+    if mode == "--settle":
+        return settle()
     print(__doc__ or "usage: see the header of " + sys.argv[0], file=sys.stderr)
     return 2
 

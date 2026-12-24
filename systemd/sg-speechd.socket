@@ -6,6 +6,8 @@
 Description=Stained Glass speech model socket
 
 [Socket]
+# at boot: a download that the power cut ended is not going on (only then does this start anything)
+ExecStartPre=/bin/sh -c 'grep -qs "^STATE downloading" /var/lib/stained-glass-speech/status || exit 0; exec /usr/bin/sg-dictate --settle'
 ListenStream=/run/stained-glass-speech/speechd.sock
 SocketUser=root
 SocketGroup=root

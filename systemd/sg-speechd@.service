@@ -5,6 +5,8 @@ After=network-online.target
 
 [Service]
 ExecStart=/usr/bin/sg-dictate --serve
+# also when it was killed: its download is not shown as going on
+ExecStopPost=/usr/bin/sg-dictate --settle
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

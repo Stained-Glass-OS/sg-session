@@ -8,7 +8,11 @@
 #   - a cut connection goes on where it stopped, also in a later run;
 #   - a server that no longer has it (404) is asked once, and one that never
 #     delivers a few times: a clear message in the status, no trying for ever;
-#   - a package file, or a file in it, that is not the pinned one is refused.
+#   - a package file, or a file in it, that is not the pinned one is refused;
+#   - a download that was killed, or that a power cut ended, is shown as
+#     interrupted (--settle, which the units run), one that goes on is not, and
+#     the next one uses what is there;
+#   - the size the Control Panel shows is the pin's (model-info.py).
 # --mutant NAME (--list-mutants): the same with that part of sg-dictate broken.
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import hashlib
@@ -33,6 +37,8 @@ MUTANTS = {
     "NO_RANGE": ('req.add_header("Range", "bytes=%d-" % have)', 'pass'),
     "ASKS_AGAIN_404": ('elif e.code < 500 and e.code not in (408, 429):', 'elif False:'),
     "NEVER_GIVES_UP": ('if idle == 6 or tries >= 60:', 'if tries >= 200:'),
+    "SETTLES_NOTHING": ('    if status_fields().get("STATE") == "downloading" and not', '    if False and not'),
+    "SETTLES_RUNNING": ("        return True\n    except OSError:\n        return False\n\n\ndef status_fields", "        return False\n    except OSError:\n        return False\n\n\ndef status_fields"),
     "UNPACKS_ALL": ('if key not in want or not m.isreg():\n                    continue',
                     'if key not in want:\n                    tar.extract(m, target, filter="data"); continue'),
 }
@@ -205,6 +211,66 @@ check("a package file that is not the pinned one is refused, and not kept",
       and not os.path.exists(os.path.join(target, "package.deb.part")), (err, asked))
 err, told, asked = fetch(ODD)
 check("a file in it that is not the pinned one is refused", err and "vocab.txt" in err and not sgspeech.model_downloaded(), err)
+
+# a real process, killed as it downloads (SIGKILL: it can say nothing), and asked for again
+import signal  # noqa: E402
+import time  # noqa: E402
+shutil.rmtree(target, ignore_errors=True)
+sgspeech.PACKAGE_BYTES, sgspeech.PACKAGE_SHA256 = len(GOOD), hashlib.sha256(GOOD).hexdigest()
+
+
+class Slow(Server):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(GOOD)))
+        self.end_headers()
+        self.wfile.write(GOOD[:2 << 20])
+        self.wfile.flush()
+        time.sleep(30)
+
+
+slow = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+slow.daemon_threads = True
+threading.Thread(target=slow.serve_forever, daemon=True).start()
+fast_url, sgspeech.PACKAGE_URL = sgspeech.PACKAGE_URL, "http://127.0.0.1:%d/x.deb" % slow.server_port
+pid = os.fork()
+if pid == 0:
+    try:
+        G["fetch_model"](lambda d, t: None)
+    finally:
+        os._exit(1)
+part = os.path.join(target, "package.deb.part")
+for _ in range(200):
+    if os.path.exists(part) and os.path.getsize(part) == 2 << 20 and status().get("STATE") == "downloading":
+        break
+    time.sleep(0.05)
+before = status()
+G["settle"]()
+check("a download that is going on is left alone", before.get("STATE") == "downloading" and status() == before
+      and G["read_status"]().startswith("MODEL downloading"), (before, status(), G["read_status"]()))
+os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+check("killed, it still says downloading in the file: that is what --settle is for", status().get("STATE") == "downloading", status())
+check("...and --status does not believe it", G["read_status"]().startswith("MODEL failed it was interrupted"), G["read_status"]())
+G["settle"]()
+st = status()
+check("--settle: shown as interrupted, with what to do", st.get("STATE") == "failed" and "Try again" in st.get("MESSAGE", ""), st)
+sgspeech.PACKAGE_URL = fast_url
+err, told, asked = fetch(GOOD, fresh=False)
+check("...and the next one goes on from what was there", err is None and complete() and asked == [2 << 20], (err, asked))
+G["settle"]()
+check("--settle leaves an installed model alone", status().get("STATE") == "installed", status())
+unit = open(os.path.join(HERE, "..", "systemd", "sg-speechd@.service")).read()
+sock = open(os.path.join(HERE, "..", "systemd", "sg-speechd.socket")).read()
+check("the units run it: after the service stops, however it does, and at boot",
+      re.search(r"^ExecStopPost=/usr/bin/sg-dictate --settle$", unit, re.M)
+      and re.search(r"^ExecStartPre=/bin/sh -c '.*/usr/bin/sg-dictate --settle'$", sock, re.M))
+info = subprocess.run([sys.executable, os.path.join(SPEECH, "model-info.py")], capture_output=True, text=True).stdout
+real = subprocess.run([sys.executable, "-c", "import sys, types; sys.modules['numpy'] = types.ModuleType('numpy'); "
+                       "sys.path.insert(0, sys.argv[1]); import sgspeech as s; print(s.PACKAGE_BYTES, sum(f[1] for f in s.FILES))",
+                       SPEECH], capture_output=True, text=True).stdout.split()
+check("the sizes for the Control Panel are the pin's", info.split() == ["DOWNLOAD", real[0], "INSTALLED", real[1]]
+      and int(real[0]) == REAL[1], (info, real))
 
 check("the published package is pinned, at our own repository",
       REAL[0].startswith("https://freesoft.page/apt/pool/main/sg-speech-model-parakeet/") and REAL[1] > 1 << 28

@@ -1675,7 +1675,12 @@ Speech Recognition. Explorer's Win+H runs `sg-dictate.exe /toggle` (wine-sg
   administrator's (sg-admind's `apt-install`). The Hugging Face revision the
   files came from is gone (404, 2026-12). Tries end: at once on a 4xx, after
   six that brought nothing otherwise, with a message for the person in
-  `status`. Gate: `test/speech-model-test.py` (in lint, with mutants). Into
+  `status`. A download that was killed or lost its power cannot say so itself:
+  its lock is gone, and `sg-dictate --settle` (the service's `ExecStopPost`,
+  the socket's `ExecStartPre` at boot) then writes that it was interrupted;
+  the next one goes on from `package.deb.part`. `speech/model-info.py` makes
+  `/usr/lib/stained-glass/speech/model.info` (sizes) of the pin for sg-shell's
+  Speech page. Gate: `test/speech-model-test.py` (in lint, with mutants). Into
   `/var/lib/stained-glass-speech/parakeet-tdt-0.6b-v3-int8/` (`.verified`
   when complete; 642 MB). Progress goes to `status` there (`STATE`, `DONE`,
   `TOTAL`, `MESSAGE`), which the Control Panel reads. **Not under

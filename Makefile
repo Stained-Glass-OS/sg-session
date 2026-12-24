@@ -91,6 +91,8 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -m 0755 speech/sg-dictate $(BINDIR)
 	install -d $(LIBDIR)/speech
 	install -m 0644 speech/sgspeech.py $(LIBDIR)/speech/
+	@# what Control Panel > Speech Recognition says the download takes: from the pin itself
+	python3 speech/model-info.py > $(LIBDIR)/speech/model.info && chmod 0644 $(LIBDIR)/speech/model.info
 	@# The D3D probe, when a cross-compiler is available. Optional on purpose:
 	@# the package must still build on a machine without mingw, and the gate
 	@# reports "not built" rather than failing.
