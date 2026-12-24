@@ -1,3 +1,12 @@
+sg-session (0.1.0-356) unstable; urgency=medium
+
+  * clamonacc-off-test checks the preset and the upgrade step without systemctl too, with a stand-in
+    that reads the preset and unit files (and with the real one where there is one). It printed SKIP
+    where there is none, as in CI's build container, and make lint took that for a failure.
+    speech-model-test runs without python3-numpy: in that container it was skipped. (Tests only.)
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 11:16:26 -0800
+
 sg-session (0.1.0-355) unstable; urgency=medium
 
   * Voice typing's model comes from our own repository on a machine without it (ledger i1762). The

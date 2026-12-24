@@ -507,7 +507,7 @@ lint:
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' speech/sg-dictate
 	@python3 test/dictate-test.py
 	@python3 test/speech-model-test.py >/dev/null 2>&1 || python3 test/speech-model-test.py
-	@for m in $$(python3 test/speech-model-test.py --list-mutants); do ! python3 test/speech-model-test.py --mutant $$m >/dev/null 2>&1 || { python3 -c 'import numpy' 2>/dev/null || continue; echo "speech-model mutant $$m survived"; exit 1; }; done
+	@for m in $$(python3 test/speech-model-test.py --list-mutants); do ! python3 test/speech-model-test.py --mutant $$m >/dev/null 2>&1 || { echo "speech-model mutant $$m survived"; exit 1; }; done
 	@python3 test/settingsctl-test.py
 	@sh test/lockctl-securerect-test.sh >/dev/null || { rc=$$?; [ $$rc -eq 77 ] || { sh test/lockctl-securerect-test.sh; exit 1; }; }
 	@sh test/app-defaults-test.sh >/dev/null || sh test/app-defaults-test.sh

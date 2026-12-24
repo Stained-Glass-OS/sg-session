@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEECH = os.path.join(HERE, "..", "speech")
@@ -41,8 +42,9 @@ if "--list-mutants" in sys.argv:
 try:
     import numpy  # noqa: F401
 except ImportError:
-    print("SKIP  speech-model-test: python3-numpy is not installed")
-    sys.exit(0)
+    # sgspeech needs it for recognising speech, not for having the model: a
+    # build container has none, and this gate runs there all the same
+    sys.modules["numpy"] = types.ModuleType("numpy")
 if not shutil.which("dpkg-deb"):
     print("SKIP  speech-model-test: no dpkg-deb")
     sys.exit(0)
