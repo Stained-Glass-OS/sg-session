@@ -271,12 +271,16 @@ static HBITMAP make_dib( int w, int h, BYTE **bits )
 }
 
 /* The monitors as SG_LOCK_MONITORS has them now, into mon[]/*main; their text into sig. FALSE
- * when there is no such file or nothing usable in it (the whole screen is then the one). */
+ * when there is no such file or nothing usable in it (the whole screen is then the one).
+ * The file is in the X screen's pixels; at a display scale above 100% Wine scales this program, and
+ * its screen is smaller than that (3584x1152 for 4480x1440 at 125%): each monitor is its share of
+ * the layout. Compared as they were, no monitor fitted, and the sign-in went back across the seam
+ * with the power button out of sight. */
 static BOOL read_monitors( RECT *mon, int *count, RECT *main, char *sig, int sigsize )
 {
     const char *path = getenv( "SG_LOCK_MONITORS" ), *want = getenv( "SG_LOCK_MAIN" );
     char line[128], name[64];
-    int x, y, w, h, n = 0, m = -1, i, len = 0;
+    int x, y, w, h, n = 0, m = -1, i, len = 0, lw = 0, lh = 0;
     FILE *f;
 
     sig[0] = 0;
@@ -289,14 +293,24 @@ static BOOL read_monitors( RECT *mon, int *count, RECT *main, char *sig, int sig
     {
         name[0] = 0;
         if (sscanf( line, "%d %d %d %d %63s", &x, &y, &w, &h, name ) < 4 || w < 64 || h < 64 ||
-            x < 0 || y < 0 || x + w > g_sw || y + h > g_sh) continue;
+            x < 0 || y < 0 || x > 65536 || y > 65536 || w > 65536 || h > 65536) continue;
+#ifdef SG_MUTANT_LOCK_MONITORS_UNSCALED
+        if (x + w > g_sw || y + h > g_sh) continue;
+#endif
         SetRect( &mon[n], x, y, x + w, y + h );
+        if (x + w > lw) lw = x + w;
+        if (y + h > lh) lh = y + h;
         if (want && *want && !strcmp( name, want )) m = n;
         if (len < sigsize) len += snprintf( sig + len, sigsize - len, "%d %d %d %d %s;", x, y, w, h, name );
         n++;
     }
     fclose( f );
     if (!n) return FALSE;
+#ifndef SG_MUTANT_LOCK_MONITORS_UNSCALED
+    for (i = 0; i < n; i++)
+        SetRect( &mon[i], MulDiv( mon[i].left, g_sw, lw ), MulDiv( mon[i].top, g_sh, lh ),
+                 MulDiv( mon[i].right, g_sw, lw ), MulDiv( mon[i].bottom, g_sh, lh ) );
+#endif
     /* no main display named, or not among them: the one at the top-left corner, else the first */
     for (i = 0; m < 0 && i < n; i++) if (!mon[i].left && !mon[i].top) m = i;
     *main = mon[m < 0 ? 0 : m];

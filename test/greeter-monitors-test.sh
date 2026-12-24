@@ -9,6 +9,8 @@
 #      power button on A (centred on the whole screen the box was on B)
 #   2. the same file rewritten: B 0,0 1000x600, A 1000,0 600x600 -- they follow A to the right
 #   3. no file: the whole screen, as before
+#   4. as 1 at a 125% display scale (SG_LOGPIXELS=120): on A, in the scaled screen's units
+# Mutant SG_MUTANT=LOCK_MONITORS_UNSCALED (the file's pixels against the scaled screen) fails 4.
 # Mutant SG_MUTANT=LOCK_ONE_SCREEN (-DSG_MUTANT_LOCK_ONE_SCREEN: the file never read) fails 1, 2.
 #   SG_WINE_DIR=/opt/wine-sg sh test/greeter-monitors-test.sh
 set -u
@@ -26,7 +28,7 @@ command -v "$MINGW" >/dev/null || { echo "SKIP: no mingw"; exit 77; }
 unset DISPLAY WAYLAND_DISPLAY
 export WINEPREFIX="$T/pfx" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" PATH="$WINE_DIR/bin:$PATH"
 L="-lole32 -luuid -lgdi32 -luser32"
-DEF=; [ "${SG_MUTANT:-}" = LOCK_ONE_SCREEN ] && DEF=-DSG_MUTANT_LOCK_ONE_SCREEN
+DEF=; case "${SG_MUTANT:-}" in ?*) DEF=-DSG_MUTANT_$SG_MUTANT ;; esac
 # shellcheck disable=SC2086
 "$MINGW" -O2 -mwindows $DEF -o "$T/greeter.exe" "$HERE/greeter/sg-greeter.c" $L 2>"$T/cc.log" \
     || { echo "FAIL  build"; cat "$T/cc.log"; exit 1; }
@@ -97,6 +99,21 @@ printf 'READY\n' >&4
 i=0; while [ $i -lt 60 ]; do where; [ -n "$bx" ] && break; sleep 0.5; i=$((i + 1)); done
 sleep 2; where
 [ "${bx:-0}" = 800 ] && pass "no monitors given: the whole screen (box centre $bx)" || fail "no file: box centre ${bx:-none} (want 800)"
+exec 4>&-
+wineserver -k 2>/dev/null; wineserver -w 2>/dev/null
+
+# 125%: Wine scales the greeter, whose screen is then 1280x480
+printf '0 0 600 600 A\n600 0 1000 600 B\n' > "$T/monitors"
+rm -f "$T/in"; mkfifo "$T/in"; export SG_LOGPIXELS=120
+SG_LOCK_MONITORS=$(wine winepath -w "$T/monitors" 2>/dev/null | tr -d '\r') SG_LOCK_MAIN=A \
+    wine "$T/greeter.exe" /lock someone <"$T/in" >/dev/null 2>&1 &
+exec 4>"$T/in"
+printf 'READY\n' >&4
+i=0; while [ $i -lt 60 ]; do where; [ -n "$bx" ] && break; sleep 0.5; i=$((i + 1)); done
+sleep 2; where
+[ "${bx:-0}" = 240 ] && [ "${px:-0}" = $((480 - 72)) ] \
+    && pass "at a 125% display scale: on the main display A too (box centre $bx, power button at $px)" \
+    || fail "125%: box centre ${bx:-none} (want 240), power button ${px:-none} (want 408): $(tr '\n' ';' < "$T/probe.out")"
 exec 4>&-
 wineserver -k 2>/dev/null; wineserver -w 2>/dev/null
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"

@@ -1,3 +1,24 @@
+sg-session (0.1.0-357) unstable; urgency=medium
+
+  * The start-up logo is in the middle of every monitor also when the
+    monitors come one by one, the smaller first (GitHub #51, ledger i1812):
+    the theme worked out the middle once, at its start, from the first
+    monitor alone, and the diamond stayed 320 px left and 180 px up on both
+    a 1080p and a 1440p monitor. It now follows Plymouth's canvas, with the
+    update screen's text and bar. Seen in a two-monitor VM, both orders.
+  * A changed start-up theme reaches machines still on the kernel Setup
+    installed: sg-boot-splash makes the image's /TOKEN/sg-theme.initrd again
+    when its theme is not the installed one (update-initramfs does not make
+    that file). Gate test/boot-splash-test.sh (mutant THEME_INITRD_STALE).
+  * The lock screen on two monitors at a display scale above 100% (a 1440p
+    main monitor is 125% by default): the sign-in sat across the seam and the
+    power button, with Sleep on it, was out of sight (ledger i1813). The
+    monitors' places are pixels, the greeter's screen is scaled; none fitted.
+    Each is now its share of the screen. Gate test/greeter-monitors-test.sh
+    step 4 (mutant LOCK_MONITORS_UNSCALED).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 12:49:53 -0800
+
 sg-session (0.1.0-356) unstable; urgency=medium
 
   * clamonacc-off-test checks the preset and the upgrade step without systemctl too, with a stand-in

@@ -142,6 +142,26 @@ for m in ENTRY_DUPLICATES ENTRY_TITLES; do
 done
 rm -f "$E"/loader/entries/stained-glass-*; unset SG_ENTRY_TOKEN_FILE
 
+# The image's own theme initrd (/TOKEN/sg-theme.initrd, the kernel Setup installed): made again
+# when the installed theme is another, else left alone; a failed write keeps the old one.
+mkdir -p "$E/tok" "$T/image/usr/share/plymouth/themes/stained-glass"
+echo old > "$T/image/usr/share/plymouth/themes/stained-glass/stained-glass.script"
+printf 'title x\nversion 1\nlinux /tok/1/vmlinuz\ninitrd /tok/initrd\ninitrd /tok/sg-theme.initrd\noptions x\n' > "$E/loader/entries/tok-1.conf"
+theme_old() { (cd "$T/image" && find . -mindepth 1 | cpio -o -H newc --quiet) > "$E/tok/sg-theme.initrd"; }
+theme_in() { rm -rf "$T/x"; mkdir "$T/x"; (cd "$T/x" && cpio -idm --quiet) < "$E/tok/sg-theme.initrd"; cat "$T/x/usr/share/plymouth/themes/stained-glass/stained-glass.script"; }
+echo mended > "$T/theme/stained-glass.script"
+theme_old; sh "$HERE/bin/sg-boot-splash" apply
+[ "$(theme_in)" = mended ] && [ "$(readlink "$T/x/usr/share/plymouth/themes/default.plymouth")" = stained-glass/stained-glass.plymouth ] \
+    && cmp -s "$T/x/etc/plymouth/plymouthd.conf" "$T/plymouthd.conf" \
+    && pass "a mended theme reaches the image's own theme initrd" || fail "sg-theme.initrd: $(theme_in)"
+i=$(stat -c %i "$E/tok/sg-theme.initrd"); sh "$HERE/bin/sg-boot-splash" apply
+[ "$(stat -c %i "$E/tok/sg-theme.initrd")" = "$i" ] && pass "...and is not written again when it is the same" || fail "sg-theme.initrd written again"
+theme_old; PATH="$T/failbin:$PATH" sh "$HERE/bin/sg-boot-splash" apply 2>/dev/null
+[ "$(theme_in)" = old ] && [ ! -e "$E/tok/sg-theme.initrd.tmp" ] && pass "...a write that fails keeps the old one" || fail "failed write: $(theme_in)"
+theme_old; SG_MUTANT=THEME_INITRD_STALE sh "$HERE/bin/sg-boot-splash" apply
+[ "$(theme_in)" = mended ] && fail "MUTANT THEME_INITRD_STALE not caught" || pass "MUTANT THEME_INITRD_STALE caught"
+rm -f "$E/loader/entries/tok-1.conf" "$E/loader/entries/tok-1-recovery.conf"
+
 # mutant: without the quiet arguments added, the gate must fail
 sed 's/^        line="\$line \$a "$/        :/' "$HERE/bin/sg-boot-splash" > "$T/mut"
 grep -q '^        :$' "$T/mut" || fail "the mutant did not apply"
