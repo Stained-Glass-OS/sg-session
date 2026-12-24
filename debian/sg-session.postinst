@@ -77,6 +77,13 @@ case "$1" in
             fi
         fi
 
+        # ClamAV's on-access scanner, which SG Defender replaces, failed at
+        # every boot: off, once (an administrator may turn it on later)
+        if { [ -z "$2" ] || dpkg --compare-versions "$2" lt 0.1.0-353; } && [ -r /usr/lib/stained-glass/sg-common.sh ]; then (
+            . /usr/lib/stained-glass/sg-common.sh >/dev/null 2>&1 && sg_clamonacc_off /
+        ) || true
+        fi
+
         # Stained Glass Firewall (0.1.0-175), on by default. A machine in use
         # gets it without losing what it serves: the networks it knows are
         # Private, and what listens now (a service, a program) keeps a rule --

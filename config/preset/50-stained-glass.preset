@@ -36,3 +36,6 @@ enable sg-printers-refresh.path
 # do nothing on a machine without a role).
 enable sg-gpupdate.service
 enable sg-gpupdate.timer
+# ClamAV's own on-access scanner: SG Defender is the real-time protection
+# (sg_clamonacc_off in sg-common.sh, which turns it off on machines that have it).
+disable clamav-clamonacc.service

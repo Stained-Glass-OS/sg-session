@@ -1,3 +1,16 @@
+sg-session (0.1.0-353) unstable; urgency=medium
+
+  * ClamAV's own on-access scanner (clamav-clamonacc.service) is not enabled any more (ledger
+    i1748). clamav-daemon enables it, and as Debian configures it it failed at every boot ("at
+    least one of OnAccessExcludeUID ... must be specified"). SG Defender is the real-time
+    protection (wine-sg asks it before a program runs, and it watches the download folders);
+    beside it clamonacc would ignore Defender's switch, exclusions and history and keep clamd's
+    1 GB loaded. Off in new images (preset) and, once, on installed machines (sg_clamonacc_off in
+    the postinst); one an administrator configured (OnAccessExclude...) stays. Gate
+    test/clamonacc-off-test.sh (in make lint), with a mutant.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 07:39:23 -0800
+
 sg-session (0.1.0-352) unstable; urgency=medium
 
   * The Start menu and the tray icons come back however often the desktop restarts: the limit on

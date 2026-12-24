@@ -437,6 +437,8 @@ lint:
 	@sh test/defender-test.sh
 	@sh test/clamd-conf-test.sh
 	@! sh test/clamd-conf-test.sh --mutant >/dev/null
+	@sh test/clamonacc-off-test.sh
+	@! sh test/clamonacc-off-test.sh --mutant >/dev/null
 	@python3 test/defender-exec-test.py >/dev/null || python3 test/defender-exec-test.py
 	@for m in $$(python3 test/defender-exec-test.py --list-mutants); do ! python3 test/defender-exec-test.py --mutant $$m >/dev/null 2>&1 || { echo "defender-exec mutant $$m survived"; exit 1; }; done
 	@python3 test/defender-idle-test.py >/dev/null || python3 test/defender-idle-test.py

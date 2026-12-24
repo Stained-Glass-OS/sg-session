@@ -1067,6 +1067,24 @@ sg_programfiles_repair() {
     done
 }
 
+# ClamAV's own on-access scanner off (i1748). clamav-daemon enables
+# clamav-clamonacc.service, which fails at every start as Debian configures it
+# ("at least one of OnAccessExcludeUID ... must be specified"), and Stained
+# Glass has no use for it: SG Defender is the real-time protection (wine-sg
+# asks it before a program runs, and it watches the download folders). Beside
+# it this one would scan without Defender's switch, exclusions and history,
+# and keep clamd's 1 GB loaded. $1: the machine's root. A machine whose
+# administrator configured on-access scanning keeps it.
+sg_clamonacc_off() {
+    grep -qisE '^[[:space:]]*OnAccessExclude(UID|Uname|RootUID)[[:space:]]' "$1/etc/clamav/clamd.conf" && return 0
+    if [ "$1" = / ] && [ -d /run/systemd/system ]; then
+        systemctl disable --now clamav-clamonacc.service >/dev/null 2>&1 || true
+        systemctl reset-failed clamav-clamonacc.service >/dev/null 2>&1 || true
+    else
+        systemctl --root="$1" disable clamav-clamonacc.service >/dev/null 2>&1 || true
+    fi
+}
+
 # SSH is on for everyone now (sg-session's sshd_config.d/05-stained-glass.conf).
 # Images before 2026-10-02 carried a lab-only setup in /etc, outside any
 # package: sshd started only when root had keys (the gates'), and passwords
