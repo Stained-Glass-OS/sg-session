@@ -1280,6 +1280,46 @@ sg_hive_temp_repair() {
     return 0
 }
 
+# A person's own files that a failed save had closed to them (GitHub #38).
+# Programs save by writing a new file and putting it in the old one's place
+# (ReplaceFile); Wine gave the new file the old one's DACL first. Where an
+# administrator's program had made the old file in the person's folders, that
+# DACL named SYSTEM and the Administrators only: the new file became nobody's
+# to open (mode 000), could not be put in place, and every later save failed
+# on it. ShareX's settings were lost at every save. What such a file is: the
+# person's own, with something in it, no access for anyone, and an ACL that
+# still names the SYSTEM account and the person (from the folder: mask 000).
+# It gets back what its folder gives new files: the person and SYSTEM read
+# and write, nobody else -- the program then finds it by itself. Only the
+# person's own profile, with the person's own rights (run by the session, never
+# as root); a chmod 000 file without that ACL, an empty one, links and other
+# people's files are left alone. Once per version of Wine and of this rule.
+#   sg_locked_out_repair PROFILE
+sg_locked_out_repair() {
+    [ "$(id -u)" != 0 ] || [ -n "${SG_LOCKED_OUT_ANY_UID:-}" ] || return 0
+    [ -d "$1" ] && command -v getfacl >/dev/null 2>&1 && command -v setfacl >/dev/null 2>&1 || return 0
+    _me=$(id -un); _mark="$1/AppData/Local/Stained Glass/locked-out-files"
+    _ver="1 $(dpkg-query -W -f '${Version}' wine-sg 2>/dev/null || true)"
+    [ "$(cat "$_mark" 2>/dev/null)" != "$_ver" ] || return 0
+    # a profile that is a home (sg-profile-create): only the folders Windows
+    # programs work in, as its ACLs
+    if [ -e "${SG_PROFILE_IN_HOME:-/etc/stained-glass/profile-in-home}" ]; then
+        set -- "$1/AppData" "$1/Desktop" "$1/Documents" "$1/Downloads"
+    fi
+    # shellcheck disable=SC2016 # $1, $f... are the inner shell's, deliberately
+    _n=$(find "$@" -xdev -type f -user "$_me" -size +0c ! -perm /7777 -exec sh -c '
+        me=$1 sys=$2; shift 2
+        for f do
+            acl=$(getfacl -cpE -- "$f" 2>/dev/null) || continue
+            printf "%s\n" "$acl" | grep -qxF "user:$sys:rwx" || continue
+            printf "%s\n" "$acl" | grep -qxF "user:$me:rwx" || continue
+            setfacl -m u::rw-,g::---,o::---,m::rw- -- "$f" 2>/dev/null && echo x
+        done' sg-locked-out "$_me" "$SG_SYSTEM_USER" {} + 2>/dev/null | wc -l)
+    [ "$_n" -eq 0 ] || sg_log "$_n file(s) of $_me that a failed save had closed can be opened again"
+    if mkdir -p "${_mark%/*}" 2>/dev/null; then printf '%s\n' "$_ver" > "$_mark"; fi
+    return 0
+}
+
 # The words while a session starts (sg-compositor's backdrop, sg-shell's
 # gen-backdrop.py): "Getting things ready" at a person's first sign-in, when
 # the profile is being made, "Welcome" after (the default file) -- as Windows

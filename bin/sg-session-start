@@ -113,6 +113,12 @@ if [ -x "$SG_LIBEXEC/sg-polkit-agent" ]; then
     sg_log "started sg-polkit-agent (pid $!) for $(id -un)"
 fi
 
+# Files of the person's that a failed save had closed to them are theirs again
+# (GitHub #38), beside the sign-in: it waits for nothing.
+# shellcheck disable=SC2016 # $1 and $2 are the inner shell's, deliberately
+( nice -n 19 sh -c '. "$1/sg-common.sh"; sg_locked_out_repair "$2"' sg-locked-out "$SG_LIB" "$SG_PREFIX/drive_c/users/$(id -un)" 2>&1 |
+    logger -t sg-session 2>/dev/null || : ) &
+
 sg_session_backdrop
 sg_log "starting session: display path=$SG_DISPLAY_PATH geometry=$GEOM"
 
