@@ -30,6 +30,7 @@
 # Copyright (C) 2026 Stained Glass OS contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+import errno
 import json
 import os
 import queue
@@ -698,18 +699,133 @@ def write_status(**fields):
     os.replace(tmp, STATUS)
 
 
-def fetch_model(progress, skip_if_packaged=False):
-    """Download what sgspeech.FILES lists into the model directory, resuming
-    anything partly there, checking each file's SHA-256, and mark the model
-    verified. `progress(done, total)` hears about it."""
-    import fcntl
+class ModelError(OSError):
+    """The model could not be had; the message is for the person."""
+
+
+def _sha256(path):
     import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def download_package(deb, report):
+    """The published package file into `deb`, checked; what `deb`.part has
+    already is kept and gone on from. `report(done)` hears the bytes. Gives up
+    with a ModelError: at once when the server says no, after a few tries that
+    brought nothing when it does not answer."""
+    import http.client
+    import urllib.error
     import urllib.request
+    size, part = sgspeech.PACKAGE_BYTES, deb + ".part"
+    host = sgspeech.PACKAGE_URL.split("/")[2]
+    idle = spoilt = tries = 0
+    while True:
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have > size:
+            os.unlink(part)
+            have = 0
+        report(have)
+        if have == size:
+            if _sha256(part) == sgspeech.PACKAGE_SHA256:
+                os.replace(part, deb)
+                return
+            # a damaged piece from an earlier try: once more from the start
+            os.unlink(part)
+            spoilt += 1
+            if spoilt == 2:
+                raise ModelError("what %s sent did not match its checksum. Try again later." % host)
+            continue
+        start, why = have, "the connection ended early"
+        tries += 1
+        req = urllib.request.Request(sgspeech.PACKAGE_URL, headers={"User-Agent": "sg-speechd"})
+        if have:
+            req.add_header("Range", "bytes=%d-" % have)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r, open(part, "ab") as f:
+                if have and r.status != 206:
+                    f.truncate(0)  # the server ignored the range
+                    have = start = 0
+                while have <= size:
+                    block = r.read(1 << 16)
+                    if not block:
+                        break
+                    f.write(block)
+                    have += len(block)
+                    report(have)
+        except urllib.error.HTTPError as e:
+            why = "%s answered with error %d" % (host, e.code)
+            if e.code == 416:
+                os.unlink(part)
+            elif e.code < 500 and e.code not in (408, 429):
+                # it will say the same again
+                raise ModelError("%s no longer has this version of it (error %d). Install the latest updates, "
+                                 "then try again." % (host, e.code)) from e
+        except (OSError, http.client.HTTPException) as e:
+            if getattr(e, "errno", None) == errno.ENOSPC:
+                raise ModelError("the disk is full.") from e
+            why = str(getattr(e, "reason", e)) or type(e).__name__
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have < size:
+            idle = 0 if have - start >= 1 << 20 else idle + 1
+            if idle == 6 or tries >= 60:
+                raise ModelError("the connection to %s failed (%s). Check the internet connection, then try again; "
+                                 "it carries on where it stopped." % (host, " ".join(why.split())))
+            log("download of the speech model interrupted (%s); going on" % why)
+            time.sleep(min(30, 2 ** idle))
+
+
+def unpack_model(deb, target):
+    """The model's files, and nothing else, out of the package file into
+    `target`, each checked against sgspeech.FILES. Nothing is installed and no
+    package script runs."""
+    import hashlib
+    import tarfile
+    want = {"usr/share/stained-glass-speech/%s/%s" % (sgspeech.MODEL_NAME, name): (name, size, sha)
+            for name, size, sha in sgspeech.FILES}
+    p = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", deb], stdout=subprocess.PIPE)
+    try:
+        with tarfile.open(fileobj=p.stdout, mode="r|") as tar:
+            for m in tar:
+                key = m.name[2:] if m.name.startswith("./") else m.name
+                if key not in want or not m.isreg():
+                    continue
+                name, size, sha = want.pop(key)
+                part = os.path.join(target, name + ".part")
+                h, got = hashlib.sha256(), 0
+                src = tar.extractfile(m)
+                with open(part, "wb") as f:
+                    for block in iter(lambda: src.read(1 << 20), b""):
+                        h.update(block)
+                        got += len(block)
+                        f.write(block)
+                if got != size or h.hexdigest() != sha:
+                    os.unlink(part)
+                    raise ModelError("%s did not match its checksum." % name)
+                os.chmod(part, 0o644)
+                os.replace(part, os.path.join(target, name))
+    except tarfile.TarError as e:
+        raise ModelError("its package could not be read (%s)." % e) from e
+    finally:
+        p.stdout.close()
+        p.wait()
+    if want:
+        raise ModelError("its package lacks %s." % ", ".join(sorted(n for n, _, _ in want.values())))
+
+
+def fetch_model(progress, skip_if_packaged=False):
+    """The model into the model directory, out of the package file our
+    repository publishes (PACKAGE_URL): downloaded, going on from what is
+    there, unpacked, every file checked by SHA-256, and marked verified.
+    `progress(done, total)` hears about the download."""
+    import fcntl
+    import shutil
 
     if skip_if_packaged and sgspeech.model_packaged():
-        # Installed as a package already: nothing to download. (sg-image's
-        # build-deb.sh calls this without it to fill its cache: that must
-        # really fetch, whatever the build machine has installed.)
+        # Installed as a package already: nothing to download.
         progress(sgspeech.TOTAL_BYTES, sgspeech.TOTAL_BYTES)
         return
     target = sgspeech.download_path()
@@ -719,70 +835,34 @@ def fetch_model(progress, skip_if_packaged=False):
     if sgspeech.model_downloaded():
         progress(sgspeech.TOTAL_BYTES, sgspeech.TOTAL_BYTES)
         return
-    mirror = os.environ.get("SG_SPEECH_MIRROR") if os.getuid() != 0 else None
-    total = sgspeech.TOTAL_BYTES
-    done_before = 0
+    total = sgspeech.PACKAGE_BYTES
+    deb = os.path.join(target, "package.deb")
     last = [0.0]
 
-    def report(done, force=False):
+    def report(done):
         now = time.monotonic()
-        if force or now - last[0] >= 0.25:
+        if done in (0, total) or now - last[0] >= 0.25:
             last[0] = now
             write_status(state="downloading", done=done, total=total)
             progress(done, total)
 
+    finished = False
+    message = "it was interrupted. Try again; it carries on where it stopped."
     try:
-        for name, url, size, sha in sgspeech.FILES:
-            final = os.path.join(target, name)
-            part = final + ".part"
-            if os.path.exists(final) and os.path.getsize(final) == size:
-                done_before += size
-                report(done_before, True)
-                continue
-            for attempt in range(6):
-                have = os.path.getsize(part) if os.path.exists(part) else 0
-                if have > size:
-                    os.unlink(part)
-                    have = 0
-                if have < size:
-                    src = ("file://" + os.path.join(mirror, name)) if mirror else url
-                    req = urllib.request.Request(src, headers={"User-Agent": "sg-speechd"})
-                    if have and not mirror:
-                        req.add_header("Range", "bytes=%d-" % have)
-                    try:
-                        with urllib.request.urlopen(req, timeout=30) as r, open(part, "ab") as f:
-                            if have and getattr(r, "status", 200) != 206:
-                                f.truncate(0)  # the server ignored the range
-                                f.seek(0)
-                                have = 0
-                            if mirror and have:
-                                r.read(have)
-                            while True:
-                                block = r.read(1 << 16)
-                                if not block:
-                                    break
-                                f.write(block)
-                                have += len(block)
-                                report(done_before + have)
-                    except OSError as e:
-                        log("download of %s interrupted (%s); retrying" % (name, e))
-                        time.sleep(min(30, 2 ** attempt))
-                        continue
-                if os.path.getsize(part) == size:
-                    break
-            else:
-                raise OSError("could not download " + name)
-            h = hashlib.sha256()
-            with open(part, "rb") as f:
-                for block in iter(lambda: f.read(1 << 20), b""):
-                    h.update(block)
-            if h.hexdigest() != sha:
-                os.unlink(part)
-                raise OSError("%s did not match its checksum" % name)
-            os.chmod(part, 0o644)
-            os.replace(part, final)
-            done_before += size
-            report(done_before, True)
+        report(0)
+        for name, _, _ in sgspeech.FILES:   # what an earlier version left half done
+            for old in (name, name + ".part"):
+                if os.path.exists(os.path.join(target, old)):
+                    os.unlink(os.path.join(target, old))
+        here = sum(os.path.getsize(f) for f in (deb, deb + ".part") if os.path.exists(f))
+        need = total - min(here, total) + sgspeech.TOTAL_BYTES
+        if shutil.disk_usage(target).free < need:
+            raise ModelError("there is not enough free space (%d MB more is needed)." % (need // 1000000 + 1))
+        if os.path.exists(deb):             # downloaded, and stopped while unpacking
+            os.replace(deb, deb + ".part")
+        download_package(deb, report)
+        unpack_model(deb, target)
+        os.unlink(deb)
         with open(os.path.join(target, "NOTICE"), "w") as f:
             f.write("Speech recognition: NVIDIA Parakeet TDT 0.6B v3 (int8 ONNX export by\n"
                     "istupakov), licensed CC BY 4.0: https://creativecommons.org/licenses/by/4.0/\n"
@@ -790,12 +870,21 @@ def fetch_model(progress, skip_if_packaged=False):
                     "Voice activity detection: Silero VAD v5, MIT licence.\n"
                     "https://github.com/snakers4/silero-vad\n")
         with open(os.path.join(target, ".verified"), "w") as f:
-            for name, _, _, sha in sgspeech.FILES:
+            for name, _, sha in sgspeech.FILES:
                 f.write("%s  %s\n" % (sha, name))
-        write_status(state="installed", done=total, total=total)
+        write_status(state="installed", done=sgspeech.TOTAL_BYTES, total=sgspeech.TOTAL_BYTES)
+        finished = True
     except OSError as e:
-        write_status(state="failed", message=str(e))
-        raise
+        message = str(e) if isinstance(e, ModelError) else \
+            "the disk is full." if e.errno == errno.ENOSPC else str(e)
+        raise ModelError(message) from e
+    finally:
+        # also when it is stopped (a shutdown): never "downloading" for ever
+        if not finished:
+            try:
+                write_status(state="failed", message=message)
+            except OSError as e:
+                log("cannot write %s: %s" % (STATUS, e))
 
 
 PACKAGED_MESSAGE = ("the speech model is installed as the sg-speech-model-parakeet package; "
@@ -823,6 +912,7 @@ def serve():
     import pwd
     import struct
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # fetch_model says so in the status
     sock = socket.socket(fileno=0)
     creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
     _, uid, gid = struct.unpack("3i", creds)

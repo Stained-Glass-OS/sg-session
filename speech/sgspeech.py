@@ -1,8 +1,9 @@
 """Voice typing: speech recognition for sg-dictate.
 
 NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0), int8 ONNX, on the CPU through
-onnxruntime; Silero VAD v5 (MIT) to find where speech starts and ends. Both are
-downloaded once per machine by sg-speechd and never shipped in a package.
+onnxruntime; Silero VAD v5 (MIT) to find where speech starts and ends. Both come
+in the package sg-speech-model-parakeet; on a machine without it, sg-speechd
+downloads that package file once and takes the model out of it.
 
 Nothing heard is written anywhere: audio lives in memory for as long as it
 takes to recognise it, and transcripts go only to whoever asked.
@@ -24,26 +25,35 @@ MODEL_DIR = os.environ.get("SG_SPEECH_DIR", "/var/lib/stained-glass-speech")
 PACKAGED_DIR = os.environ.get("SG_SPEECH_PACKAGED_DIR", "/usr/share/stained-glass-speech")
 MODEL_NAME = "parakeet-tdt-0.6b-v3-int8"
 
-# What sg-speechd downloads: pinned revisions, checked by SHA-256. The weights
-# are never in git or in a package.
-_HF = ("https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/"
-       "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/")
-_SILERO = ("https://raw.githubusercontent.com/snakers4/silero-vad/"
-           "6478567951ae5c9979ad7b234185b5515f4be7a1/src/silero_vad/data/")
+# The model's files, each checked by size and SHA-256 wherever they come from.
+# They are istupakov/parakeet-tdt-0.6b-v3-onnx at revision 8f23f0c0 and
+# silero-vad v5.1.2, as tested. That revision is gone from Hugging Face
+# (404 since 2026-12; the repository's int8 files are other ones now), so our
+# package is where they are: CC BY 4.0 and MIT allow it.
 FILES = [
-    # (name, url, bytes, sha256)
-    ("config.json", _HF + "config.json", 97,
+    # (name, bytes, sha256)
+    ("config.json", 97,
      "666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
-    ("vocab.txt", _HF + "vocab.txt", 93939,
+    ("vocab.txt", 93939,
      "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
-    ("decoder_joint-model.int8.onnx", _HF + "decoder_joint-model.int8.onnx", 18202004,
+    ("decoder_joint-model.int8.onnx", 18202004,
      "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
-    ("encoder-model.int8.onnx", _HF + "encoder-model.int8.onnx", 652183999,
+    ("encoder-model.int8.onnx", 652183999,
      "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
-    ("silero_vad.onnx", _SILERO + "silero_vad.onnx", 2327524,
+    ("silero_vad.onnx", 2327524,
      "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f"),
 ]
-TOTAL_BYTES = sum(f[2] for f in FILES)
+# The published package, exactly: sg-speechd downloads it from our repository
+# on a machine without the model, and sg-image puts it in the image. A new
+# model is a new package version, and new FILES and PACKAGE here with it (the
+# repository keeps only the newest version of a package).
+PACKAGE_NAME = "sg-speech-model-parakeet"
+PACKAGE_VERSION = "0.6b.v3+20250801-1"
+PACKAGE_FILE = "%s_%s_all.deb" % (PACKAGE_NAME, PACKAGE_VERSION)
+PACKAGE_URL = "https://freesoft.page/apt/pool/main/%s/%s" % (PACKAGE_NAME, PACKAGE_FILE)
+PACKAGE_BYTES = 467363284
+PACKAGE_SHA256 = "7dd9e6da7ba4bcfc7ecd35c66e9ff0c9639c03443bf81d7a7a6450a6cc3aa972"
+TOTAL_BYTES = sum(f[1] for f in FILES)
 
 
 def download_path(name=""):

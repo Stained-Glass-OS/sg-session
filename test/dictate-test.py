@@ -240,19 +240,6 @@ with tempfile.TemporaryDirectory(dir="/var/tmp") as pkg, tempfile.TemporaryDirec
           rc == 0 and not os.path.exists(os.path.join(dl, sgspeech.MODEL_NAME)), "rc %d %s %s" % (rc, out, err))
     lines = serve(["download"], {"SG_SPEECH_DIR": dl, "SG_SPEECH_PACKAGED_DIR": pkg, "SG_WINE_GROUP": mine})
     check("sg-speechd: download with the package installed is done at once", lines[-1:] == ["OK"], repr(lines))
-    # build-deb.sh's call (runpy, fetch_model(progress)) must really fetch: an
-    # empty mirror makes it fail rather than return as if done.
-    code = ("import runpy, sys, time\n"
-            "time.sleep = lambda s: None\n"
-            "g = runpy.run_path(sys.argv[1], run_name='sg_image')\n"
-            "try:\n    g['fetch_model'](lambda d, t: None)\nexcept OSError as e:\n    print('FETCHED-AND-FAILED', e)\n"
-            "else:\n    print('RETURNED')\n")
-    mirror = tempfile.mkdtemp(dir="/var/tmp")
-    got = subprocess.run([sys.executable, "-c", code, os.path.join(SPEECH, "sg-dictate")],
-                         env=dict(penv, SG_SPEECH_MIRROR=mirror), capture_output=True, text=True,
-                         timeout=120).stdout
-    os.rmdir(mirror)
-    check("build-deb.sh's fetch_model still fetches with the package installed", "FETCHED-AND-FAILED" in got, got)
     os.unlink(os.path.join(mdir, ".verified"))
     got = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import sgspeech; "
                           "print(sgspeech.model_path())", SPEECH], env=penv, capture_output=True,
@@ -262,9 +249,7 @@ with tempfile.TemporaryDirectory(dir="/var/tmp") as pkg, tempfile.TemporaryDirec
 # A model file list that does not pin every file would let a download be
 # anything: each must have a size and a SHA-256.
 check("every model file is pinned by size and SHA-256",
-      all(size > 0 and len(sha) == 64 for _, _, size, sha in sgspeech.FILES))
-check("model files come from pinned revisions",
-      all("/resolve/main/" not in url and "/master/" not in url for _, url, _, _ in sgspeech.FILES))
+      all(size > 0 and len(sha) == 64 for _, size, sha in sgspeech.FILES))
 
 # sg-speechd may write only its StateDirectory (ProtectSystem=strict): the
 # model directory the code defaults to must be that one, or the service

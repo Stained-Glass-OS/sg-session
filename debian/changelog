@@ -1,3 +1,16 @@
+sg-session (0.1.0-355) unstable; urgency=medium
+
+  * Voice typing's model comes from our own repository on a machine without it (ledger i1762). The
+    Hugging Face revision it was pinned to is gone (404), so the first use failed after a few minutes.
+    sg-speechd now downloads the package file sg-speech-model-parakeet as published (pinned by size
+    and SHA-256), goes on where an interrupted download stopped, and takes only the model's files out
+    of it, each checked by SHA-256: the same model as before. It installs nothing, as any user may
+    ask for it. A server that says no is asked once, one that brings nothing six times; the message
+    says what to do, and a download that was stopped is no longer shown as going on for ever.
+    Gate test/speech-model-test.py (in make lint), seven mutants.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 10:33:30 -0800
+
 sg-session (0.1.0-354) unstable; urgency=medium
 
   * Start, the tray icons and the calendar start once at sign-in, however slow it is (ledger i1770).

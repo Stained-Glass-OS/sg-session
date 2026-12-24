@@ -1661,16 +1661,21 @@ Speech Recognition. Explorer's Win+H runs `sg-dictate.exe /toggle` (wine-sg
   sg-speechd's) has nothing to do; `--remove` refuses (exit 4; sg-speechd
   `ERROR unsupported`), naming the package -- dpkg owns it. **`fetch_model`
   skips only when asked** (`skip_if_packaged=True`, as `--download` and
-  sg-speechd ask): build-deb.sh calls it plain to fill its cache, which must
-  really fetch whatever the build machine has installed.
+  sg-speechd ask).
   `SG_SPEECH_PACKAGED_DIR` moves it for the gate.
 - **Otherwise the model is downloaded.** `sg-speechd.socket`
   (`/run/stained-glass-speech/speechd.sock`, 0666, `Accept=yes`) runs
   `sg-dictate --serve` as root per request: members of `sgwine` (anyone with
   a Windows session) may `download`, an `sg-admins` member may `remove`.
-  Files come from pinned revisions (Hugging Face `istupakov/parakeet-tdt-0.6b-v3-onnx`
-  at `8f23f0c`, silero-vad `v5.1.2`), each checked against its size and
-  SHA-256 in `sgspeech.FILES`, resumed with HTTP ranges, into
+  The model comes out of the package file our repository publishes
+  (`sgspeech.PACKAGE_URL`, pinned by size and SHA-256; 467 MB): downloaded,
+  resumed with HTTP ranges, and only the files in `sgspeech.FILES` taken out
+  of it, each checked by SHA-256. **Nothing is installed and no package script
+  runs**: this socket answers any user, and installing packages is an
+  administrator's (sg-admind's `apt-install`). The Hugging Face revision the
+  files came from is gone (404, 2026-12). Tries end: at once on a 4xx, after
+  six that brought nothing otherwise, with a message for the person in
+  `status`. Gate: `test/speech-model-test.py` (in lint, with mutants). Into
   `/var/lib/stained-glass-speech/parakeet-tdt-0.6b-v3-int8/` (`.verified`
   when complete; 642 MB). Progress goes to `status` there (`STATE`, `DONE`,
   `TOTAL`, `MESSAGE`), which the Control Panel reads. **Not under
@@ -1734,8 +1739,7 @@ Speech Recognition. Explorer's Win+H runs `sg-dictate.exe /toggle` (wine-sg
   microphone: `LEVEL n` in FILE until `FILE.stop`), `--status`,
   `--download`, `--remove`. `SG_SPEECH_DIR`, `SG_SPEECH_MODEL` (a model
   directory, skipping the machine's), `SG_DICTATE_AUDIO_FILE` (a WAV instead
-  of the microphone, at real time) and `SG_SPEECH_MIRROR` (a local directory
-  to download from; ignored as root) exist for the gates.
+  of the microphone, at real time) exist for the gates.
 - **Gates:** `test/dictate-test.py` (in `make lint`: text rules, the mel
   bank, who sg-speechd lets do what -- a mutant that lets everyone download
   fails it) and `make test-dictate` (`test/dictate-e2e.sh`: espeak-ng speech
