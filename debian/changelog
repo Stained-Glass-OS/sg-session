@@ -1,3 +1,20 @@
+sg-session (0.1.0-360) unstable; urgency=medium
+
+  * Install now with an update that brings a new package, as every kernel
+    update does, ended with Settings saying "Installing updates" for good and
+    no restart notice (ledger i1816; since 0.1.0-346, and since -350 the
+    notice waits for that state, GitHub #50). dpkg-query fails while a planned
+    package is not installed; with set -e that ended the progress watcher,
+    then the script, before it wrote its result. The updates themselves were
+    installed. The unit also clears the state however it ends.
+    Gate test/update-prepare-test.sh (mutant INSTALL_NEW_PACKAGE_STOPS).
+  * SG Defender recognises a Windows session on Wine 12 too, whose loader is
+    not in /opt/wine-sg/bin (ledger i1817): ClamAV's definitions were unloaded
+    after 15 minutes while someone was signed in, the wait of GitHub #47.
+    defender-resident-test, mutant LOADER_IN_BIN_ONLY.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 14:13:44 -0800
+
 sg-session (0.1.0-359) unstable; urgency=medium
 
   * Voice typing's model, after a download that ended without a word (ledger i1765): a power cut or a

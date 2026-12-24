@@ -346,7 +346,9 @@ def windows_sessions():
     except OSError:
         return set()
     people = {u for u in people if u >= first and u != system_uid}
-    loader = os.path.join(WINE_DIR, "bin") + "/"
+    # bin/ on Wine 10; Wine 12 runs its loader from lib/wine/x86_64-unix/, where nobody was found to
+    # have a session and the definitions were unloaded in the middle of one (GitHub #47 again)
+    loader = WINE_DIR.rstrip("/") + "/"
     found = set()
     for pid in os.listdir("/proc"):
         if not people - found:

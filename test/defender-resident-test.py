@@ -34,6 +34,7 @@ import time
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 MUTANTS = {
+    "LOADER_IN_BIN_ONLY": ('    loader = WINE_DIR.rstrip("/") + "/"\n', '    loader = os.path.join(WINE_DIR, "bin") + "/"\n'),
     "SESSION_IGNORED": ("        if windows_sessions():\n", "        if False:\n"),
     "NO_PRELOAD": ("                threading.Thread(target=preload, daemon=True).start()\n",
                    "                pass\n"),
@@ -113,6 +114,9 @@ def run(T, mutant, procs):
     os.makedirs(os.path.join(T, "wine", "bin"))
     ws_bin = os.path.join(T, "wine", "bin", "wine-preloader")    # this test's own "Windows program" (Wine's loader)
     shutil.copy("/bin/sleep", ws_bin)
+    ws_lib = os.path.join(T, "wine", "lib", "wine", "x86_64-unix", "wine-preloader")    # where Wine 12 has it
+    os.makedirs(os.path.dirname(ws_lib))
+    shutil.copy("/bin/sleep", ws_lib)
     env = dict(os.environ, FAKE_CLAMD_EVENTS=events, FAKE_CLAMD_LOAD="1.0", FAKE_CLAMD_DELAY_FILE=delay,
                SG_DEFENDER_CONF=os.path.join(T, "defender.conf"),
                SG_DEFENDER_STATE=os.path.join(T, "state"), SG_DEFENDER_NOTICES=os.path.join(T, "notices"),
@@ -205,9 +209,9 @@ def run(T, mutant, procs):
 
     # -- 2. a scan that timed out is not a verdict
     open(signed_in, "w").close()
-    ws = subprocess.Popen([ws_bin, "600"])     # a session again: clamd stays loaded for the rest
+    ws = subprocess.Popen([ws_lib, "600"])     # a session again, on Wine 12: clamd stays loaded for the rest
     procs.append(ws)
-    ok(wait_for("LOAD", n_load + 2, 15), "(loaded again for the session)")
+    ok(wait_for("LOAD", n_load + 2, 15), "a session whose programs run from Wine 12's loader: loaded again too")
     bad = make("setup.exe", b"MZ" + EICAR)
     set_delay(6)                         # longer than the service's own clamd time limit (4 s)
     r, took = ask(bad)

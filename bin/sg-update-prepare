@@ -46,7 +46,10 @@ write_progress() {
 # "Installed"): each planned package's state from dpkg -- "done" when the planned version is
 # installed, "now" while dpkg has it unpacked but not configured, "wait" before -- as
 # "<package> <state>" lines (GitHub #43: Install now showed nothing until it was over).
-# One dpkg-query for all of them, each second.
+# One dpkg-query for all of them, each second. It fails when one of them is not installed yet -- a
+# new kernel's package always -- and lists the others: with set -e that ended the watcher, then the
+# script (the kill of a watcher that had gone), its state still "installing": Settings said so for
+# good and the restart notice, which waits for that, never came.
 write_install() {
     [ -r "$STATE/plan" ] || return 0
     [ "${SG_MUTANT:-}" = INSTALL_NO_PROGRESS ] && return 0
@@ -58,7 +61,7 @@ write_install() {
     [ -n "$_want" ] || return 0
     # shellcheck disable=SC2046  # one package per word
     _have=$(dpkg-query -W -f '${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' \
-        $(printf '%s\n' "$_want" | awk '{print $1}') 2>/dev/null)
+        $(printf '%s\n' "$_want" | awk '{print $1}') 2>/dev/null) || { [ "${SG_MUTANT:-}" != INSTALL_NEW_PACKAGE_STOPS ] || return 1; }
     printf '%s\n' "$_want" | awk -F'[ \t]' -v have="$_have" -v nat="$_native" '
         BEGIN { n = split(have, h, "\n"); for (i = 1; i <= n; i++) { split(h[i], f, "\t"); k = f[1]
                     sub(":" nat "$", "", k); ver[k] = f[2]; st[k] = f[3] } }
@@ -108,8 +111,8 @@ chmod 755 "$STATE"
 WATCH=
 INSTALLING=
 finish() {
-    if [ -n "$WATCH" ]; then kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; fi
-    write_progress
+    if [ -n "$WATCH" ]; then kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; fi
+    write_progress || true
     if [ -n "$INSTALLING" ]; then echo idle
     elif [ -e "${SG_SYSTEM_UPDATE:-/system-update}" ]; then echo ready
     elif [ -n "$DEFERRED" ]; then echo metered
@@ -232,13 +235,13 @@ install_now() {
         pk offline-cancel || true
     fi
     _before=$(core_versions)
-    ( while :; do write_progress; write_install; sleep 1; done ) &
+    ( while :; do write_progress || true; write_install || true; sleep 1; done ) &
     WATCH=$!
     log "installing available updates now"
     out=$(pkcon --noninteractive update 2>&1) && rc=0 || rc=$?
     printf '%s\n' "$out"
-    kill "$WATCH" 2>/dev/null; wait "$WATCH" 2>/dev/null || true; WATCH=
-    write_install
+    kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; WATCH=
+    write_install || true
     case $rc in
         0|5) ;;
         *) log "installing failed ($rc)"; printf 'failed\t%s\n' "$rc" | publish installed; return "$rc" ;;

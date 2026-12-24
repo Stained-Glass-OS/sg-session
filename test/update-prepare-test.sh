@@ -256,6 +256,51 @@ esac
 exit 0
 W
 chmod +x "$T/bin/apt-get" "$T/bin/dpkg" "$T/bin/dpkg-query" "$T/bin/pkcon"
+# An update that brings a package not installed yet (every kernel update): the real dpkg-query then
+# exits 1 and lists the others. The progress goes on, and at the end the state is idle and the
+# result "done" -- it stayed "installing", and the restart notice never came (i1816).
+# Mutant SG_MUTANT=INSTALL_NEW_PACKAGE_STOPS.
+cat > "$T/bin/dpkg-query" <<'W'
+#!/bin/sh
+case "$*" in *Status-Abbrev*) cat "$T/dq"; [ "$(grep -c . "$T/dq")" = 2 ] || exit 1 ;; esac
+W
+cat > "$T/bin/pkcon" <<'W'
+#!/bin/sh
+case "$*" in
+*" update"*|update)
+    sleep 1.5; printf 'beta\t2:1.0\tiU \n' > "$T/dq"; sleep 1.7
+    cp "$SG_UPDATE_STATE/install" "$T/mid-install" 2>/dev/null
+    printf 'alpha\t1.0\tii \nbeta\t2:1.0\tii \n' > "$T/dq" ;;
+esac
+exit 0
+W
+for mutant in "" INSTALL_NEW_PACKAGE_STOPS; do
+    rm -rf "$T/state" "$T/mid-install" "$T/reboot-required"; mkdir -p "$T/state"
+    printf 'beta\t2:0.9\tii \n' > "$T/dq"
+    T="$T" SG_REBOOT_REQUIRED="$T/reboot-required" SG_MUTANT="$mutant" sh "$HERE/bin/sg-update-prepare" --install-now >/dev/null 2>&1; rc=$?
+    mid=$(cat "$T/mid-install" 2>/dev/null | tr '\n' ';'); st=$(cat "$T/state/state" 2>/dev/null); res=$(cat "$T/state/installed" 2>/dev/null)
+    ok=0; [ $rc = 0 ] && [ "$mid" = "alpha wait;beta now;" ] && [ "$st" = idle ] && [ "$res" = done ] && ok=1
+    if [ -z "$mutant" ]; then
+        [ $ok = 1 ] && echo "PASS  install now with a package not installed yet (a new kernel): progress all through, then idle and done" \
+            || { echo "FAIL  a new package: rc $rc, during '$mid', state '$st', result '$res'"; RC=1; }
+    else
+        [ $ok = 0 ] && echo "PASS  MUTANT $mutant is caught" || { echo "FAIL  MUTANT $mutant survives"; RC=1; }
+    fi
+done
+cat > "$T/bin/dpkg-query" <<'W'
+#!/bin/sh
+case "$*" in *Status-Abbrev*) cat "$T/dq" ;; esac
+W
+cat > "$T/bin/pkcon" <<'W'
+#!/bin/sh
+case "$*" in
+*" update"*|update)
+    printf 'alpha\t1.0\tiU \nbeta\t2:0.9\tii \n' > "$T/dq"; sleep 2.2
+    cp "$SG_UPDATE_STATE/install" "$T/mid-install" 2>/dev/null
+    printf 'alpha\t1.0\tii \nbeta\t2:1.0\tii \n' > "$T/dq" ;;
+esac
+exit 0
+W
 for mutant in "" INSTALL_NO_PROGRESS; do
     rm -rf "$T/state" "$T/mid-install" "$T/reboot-required"; mkdir -p "$T/state"
     printf 'alpha\t0.9\tii \nbeta\t2:0.9\tii \n' > "$T/dq"
