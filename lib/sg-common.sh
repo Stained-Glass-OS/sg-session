@@ -1791,6 +1791,12 @@ sg_start_deskcomp() {
 # the shell's restart: one xkill'ed Linux window took explorer with it, the
 # shell came back with Wine's own Start menu, ours never again (David
 # 2026-10-02).
+# A Windows program has that name only once Wine has loaded it: until then the
+# process is "wine", and the network icon's own bridge (sg-netctl) is started
+# in between. At a slow first sign-in that took longer than the keeper's round,
+# and each round started them all again: five sets of tray icons for the whole
+# session (ledger i1770). So a process of this user's with the program's file
+# on its command line is it too, still loading.
 # Is the machine's own wineserver (sg-wineserver.service) running? Then the
 # prefix's server is that one, for good: never waited for, never stopped by a
 # prefix tool (sg-prefix-init's exit stopped it -- every Windows program in
@@ -1852,9 +1858,13 @@ sg_wineserver_clear_strays() {
 
 sg_keep_running() {
     _kname=$(printf '%.15s' "$1")
+    _kfile=$(printf '%s' "$1" | sed 's/[.]/[.]/g')
     shift
     # a zombie (dead, not yet reaped) is not running: CI's containers reap late
     pgrep -r R,S,D,T,t,I,P,W -u "$(id -u)" -x "$_kname" >/dev/null 2>&1 && return 0
+    if [ -z "${SG_MUTANT_HELPER_NAME_ONLY:-}" ]; then
+        pgrep -r R,S,D,T,t,I,P,W -u "$(id -u)" -f "(^|[/\\\\ ])$_kfile([\" ]|\$)" >/dev/null 2>&1 && return 0
+    fi
     "$@" </dev/null &
     return 1
 }
