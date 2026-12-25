@@ -1,3 +1,16 @@
+sg-session (0.1.0-364) unstable; urgency=medium
+
+  * An administrator program starts once the compositor manages its display: a window it opened before
+    that was never shown (ledger i1832). sg-elevated-run waits until the compositor closes its end of
+    the ready pipe, 10 seconds at most; an older compositor closes it at once, as before.
+  * sg-elevated-run tells the compositor when the program is not a Wine program, whose Wine would say
+    itself who may bring its windows forward (GitHub #36): the session's programs may not, then. An
+    older compositor does not read it.
+  * Gates: sg-compositor's test-mapshown, test-stack and test-elevated; mutant
+    SG_MUTANT_START_UNMANAGED.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 12:36:48 -0800
+
 sg-session (0.1.0-363) unstable; urgency=medium
 
   * The desktop comes back when the Windows system restarts under a signed-in person (after an update of

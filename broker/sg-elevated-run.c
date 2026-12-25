@@ -270,6 +270,21 @@ static int wait_program(pid_t pid, pid_t *xpid, int *status_fd)
     return program_status;
 }
 
+/* The compositor closes its end of the ready pipe once it manages the display:
+ * a window the program made before that was never shown (i1832). An older
+ * compositor closes it a little before, one that is gone at once; one that
+ * hangs is not waited for longer than this. */
+static void wait_managed(int fd)
+{
+    struct pollfd pfd = { fd, 0, 0 };
+    time_t deadline = time(NULL) + 10;
+    int left;
+
+    while (!(pfd.revents & (POLLERR | POLLHUP)) && (left = (int)(deadline - time(NULL))) > 0)
+        if (poll(&pfd, 1, left * 1000) < 0 && errno != EINTR) return;
+    if (!(pfd.revents & (POLLERR | POLLHUP))) logmsg("the compositor does not manage the display yet; starting all the same");
+}
+
 static void rm_dir(const char *dir, const char *cookie)
 {
     unlink(cookie);
@@ -534,7 +549,18 @@ int main(int argc, char **argv)
         kill(xpid, SIGTERM); waitpid(xpid, NULL, 0);
         close(ready[1]); rm_dir(dir, cookie); return 125;
     }
-    { char line[16]; int k = snprintf(line, sizeof(line), "%d\n", display); write_full(ready[1], line, (size_t)k); }
+    /* ... and, for a program that is not a Wine one, that the session's programs
+     * may not bring its windows forward or take the keyboard from them through
+     * the compositor's commands (GitHub #36; a Wine program's Wine says so
+     * itself). One write: an older compositor reads the first line only. */
+    {
+        char line[32];
+        int k = snprintf(line, sizeof(line), "%d\n%s", display, strcmp(argv[first], "wine") ? "refuse\n" : "");
+        write_full(ready[1], line, (size_t)k);
+    }
+#ifndef SG_MUTANT_START_UNMANAGED
+    wait_managed(ready[1]);
+#endif
     close(ready[1]);
     logmsg("display :%d for %s", display, argv[first]);
 
