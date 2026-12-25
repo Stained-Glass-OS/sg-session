@@ -46,6 +46,13 @@ if [ "$ENDSTATE" = ready ] && printf '%s\n' "$END" | grep -qx 'beta_2%3a1.0_all.
     echo "PASS  when done: every file whole, ready for a restart"
 else echo "FAIL  when done: state '$ENDSTATE', progress '$END'"; RC=1; fi
 
+# a check whose time cannot be recorded (a full disk) goes on: it ended there
+rm -rf "$T/state" "$T/system-update"; mkdir -p "$T/state" "$T/lastdir/last-check"
+SG_UPDATE_LASTCHECK="$T/lastdir/last-check" sh "$HERE/bin/sg-update-prepare" > "$T/norecord" 2>&1; rc=$?
+if [ $rc = 0 ] && grep -q 'could not record the time' "$T/norecord" && [ "$(cat "$T/state/state" 2>/dev/null)" = ready ]; then
+    echo "PASS  a check whose time cannot be recorded goes on"
+else echo "FAIL  time not recorded: rc $rc, state '$(cat "$T/state/state" 2>/dev/null)': $(tail -3 "$T/norecord")"; RC=1; fi
+
 # Settings > Updates' "Last checked" (i1295): every check records its time where the page reads it,
 # a check Settings started by hand included (the timer's own stamp is only touched by the timer)
 for mutant in "" NO_LASTCHECK; do

@@ -170,7 +170,7 @@ mkdir -p "$T/bin" "$T/state" "$T/archives/partial"
 printf '#!/bin/sh\necho "pkcon $*" >> "%s/pkcon.log"\nexit 5\n' "$T" > "$T/bin/pkcon"; chmod +x "$T/bin/pkcon"
 # no dpkg repair here: an empty dpkg-query
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/dpkg-query"; chmod +x "$T/bin/dpkg-query"
-uout=$(PATH="$T/bin:$PATH" SG_UPDATE_STATE="$T/state" SG_APT_ARCHIVES="$T/archives" SG_SYSTEM_UPDATE="$T/system-update" \
+uout=$(PATH="$T/bin:$PATH" SG_UPDATE_LASTCHECK="$T/lastcheck/last-check" SG_UPDATE_STATE="$T/state" SG_APT_ARCHIVES="$T/archives" SG_SYSTEM_UPDATE="$T/system-update" \
        SG_APT_SOURCES_TOOL="$TOOL" sh "$HERE/bin/sg-update-prepare" 2>&1); urc=$?
 if [ $urc = 0 ] && read_ok && has_pkg vendor && grep -q "update --only-download" "$T/pkcon.log" 2>/dev/null &&
    printf '%s\n' "$uout" | grep -q "^\[sg-update\] \[sg-apt-sources\].*mozilla.list:2"; then

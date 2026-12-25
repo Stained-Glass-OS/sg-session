@@ -208,7 +208,9 @@ _upd=$(apt-get update -q -o DPkg::Lock::Timeout=120 2>&1) || log "not every pack
 # says "Last checked" with the error.
 LASTCHECK=${SG_UPDATE_LASTCHECK:-/var/lib/sg-update/last-check}
 if [ "${SG_MUTANT:-}" != NO_LASTCHECK ]; then
-    if ! { mkdir -p "${LASTCHECK%/*}" && : > "$LASTCHECK"; }; then log "could not record the time of this check"; fi
+    # true, not ":": a redirection that fails ends the whole script when it is a special builtin's, and
+    # with a full disk the updates went no further
+    if ! { mkdir -p "${LASTCHECK%/*}" && true > "$LASTCHECK"; } 2>/dev/null; then log "could not record the time of this check"; fi
 fi
 if [ -x "$APTSRC" ]; then
     printf '%s\n' "$_upd" | "$APTSRC" problems 2>/dev/null | publish problems || true
