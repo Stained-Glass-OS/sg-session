@@ -1,3 +1,19 @@
+sg-session (0.1.0-361) unstable; urgency=medium
+
+  * Compressed memory, as Windows has it (GitHub #47, ledger i1822). When memory runs short, pages not in
+    use are kept compressed in memory (zram swap) instead of every window waiting while the system looks
+    for memory to free. Debian's systemd-zram-generator, a new dependency, makes the device: half of the
+    memory, 4 GB at most, used before a swap partition or file, which stay. An update sets it up without a
+    restart. A machine with zram of its own -- zram-tools, a configuration of the generator, or anything
+    else -- is left as it is. Off: an empty /etc/systemd/zram-generator.conf. A kernel without zram is not
+    waited for at the start.
+    Gate test/zram-test.sh (in make lint), seven mutants.
+  * An update that brings a new package, installed with Install now by a sg-session before 0.1.0-360,
+    still asks for the restart it needs (ledger i1816): that script ends before it does, so this package's
+    install step asks. Gate test/old-install-now-test.sh, three mutants.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 16:00:12 -0800
+
 sg-session (0.1.0-360) unstable; urgency=medium
 
   * Install now with an update that brings a new package, as every kernel

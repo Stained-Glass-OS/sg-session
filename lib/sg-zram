@@ -1,0 +1,64 @@
+#!/bin/sh
+# Compressed memory, as Windows has it: when memory runs short, pages that are not in use are kept
+# compressed in memory (a zram swap device) instead of every window waiting while the system looks for
+# memory to free (GitHub #47: up to 25 seconds on a 4 GB machine; ledger i1822). Debian's
+# systemd-zram-generator makes the device at each start -- half of the memory, 4 GB at most, used before any
+# swap partition or file (which stay, at their lower priority). This script is the rest of it.
+# The kernel's own settings stay: vm.swappiness 100 and 60 measured the same (15 tabs, 4 GB).
+#
+#   sg-zram setup   from the package's postinst: leaves a machine alone whose administrator has zram of
+#                   their own (writes the generator's own "off" file then), otherwise starts the
+#                   device now, without a restart
+#
+# Off for good: an empty /etc/systemd/zram-generator.conf. SG_ZRAM_ROOT: another root, for the test.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -u
+R="${SG_ZRAM_ROOT:-}"
+say() { echo "sg-zram: $*" >&2; }
+
+# the generator's configuration, if a person wrote one (ours says so in its first line)
+own_generator_conf() {
+    for f in "$R/etc/systemd/zram-generator.conf" "$R/usr/local/lib/systemd/zram-generator.conf" \
+             "$R"/etc/systemd/zram-generator.conf.d/*.conf "$R"/usr/local/lib/systemd/zram-generator.conf.d/*.conf; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        [ "$(head -n 1 "$f" 2>/dev/null)" = "$OFF_MARK" ] && continue
+        return 0
+    done
+    return 1
+}
+OFF_MARK='# Written by Stained Glass OS: this machine has zram of its own, so the generator makes none.'
+
+# zram in use, and not the generator's: a script, a unit or a udev rule of theirs, or zram-tools
+# (the module alone makes an empty device, of size 0)
+own_zram() {
+    # the generator's own, up or just being made: any unit started after its package arrived may
+    # have pulled it in with swap.target, before we come to it
+    case "$(systemctl show -p ActiveState --value systemd-zram-setup@zram0.service 2>/dev/null)" in
+        active|activating) return 1 ;;
+    esac
+    grep -q '^/dev/zram' "$R/proc/swaps" 2>/dev/null && return 0
+    for z in "$R"/sys/block/zram*/disksize; do
+        [ -r "$z" ] && [ "$(cat "$z")" != 0 ] && return 0
+    done
+    return 1
+}
+
+case "${1:-}" in
+setup)
+    [ -x "$R/usr/lib/systemd/system-generators/zram-generator" ] || exit 0
+    # their own configuration of the generator: it is as they want it
+    own_generator_conf && exit 0
+    [ -e "$R/etc/systemd/zram-generator.conf" ] && exit 0       # our "off", from before
+    if own_zram; then
+        mkdir -p "$R/etc/systemd"
+        printf '%s\n# Delete this file to have it (half of the memory, 4 GB at most).\n' "$OFF_MARK" > "$R/etc/systemd/zram-generator.conf"
+        say "this machine has zram of its own: left as it is"
+        exit 0
+    fi
+    [ -d "$R/run/systemd/system" ] || exit 0
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl start dev-zram0.swap >/dev/null 2>&1 || say "no compressed memory yet (it comes with the next start)"
+    ;;
+*) echo "usage: sg-zram setup" >&2; exit 2 ;;
+esac
+exit 0

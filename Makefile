@@ -21,7 +21,7 @@ BINS         = bin/sg-install bin/sg-print-check bin/sg-drivers domain/sg-dc-pro
                bin/sg-update-prepare bin/sg-boot-splash bin/sg-boot-health bin/sg-kernel-entries bin/sg-grub-bios bin/sg-boot-space bin/sg-boot-layout bin/sg-file-access-check \
                bin/sg-token-check bin/sg-procagent-check bin/sg-elevate-check bin/sg-policy-check bin/sg-greeter-check bin/sg-netlock-check \
                bin/sg-firewall-check
-LIBS         = lib/sg-common.sh lib/sg-wine-reload lib/sg-accessx lib/sg-defender-notify lib/sg-clamd-conf lib/sg-restart-notify lib/sg-boot-space-notify lib/sg-run-explorer lib/sg-sas-action lib/sg-lock-ui lib/sg-login-ui lib/sg-consent-ui \
+LIBS         = lib/sg-common.sh lib/sg-zram lib/sg-wine-reload lib/sg-accessx lib/sg-defender-notify lib/sg-clamd-conf lib/sg-restart-notify lib/sg-boot-space-notify lib/sg-run-explorer lib/sg-sas-action lib/sg-lock-ui lib/sg-login-ui lib/sg-consent-ui \
                lib/sg-oobe-user lib/sg-oobe-browser lib/sg-ui-scale lib/sg-display-scale lib/sg-btrfs-layout.sh
 
 .PHONY: all install lint test test-session test-firmware-retry test-multiuser deb clean
@@ -337,6 +337,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	install -m 0644 config/polkit/50-stained-glass-power.rules $(DESTDIR)$(PREFIX)/share/polkit-1/rules.d/
 	install -m 0644 config/polkit/50-stained-glass-updates.rules $(DESTDIR)$(PREFIX)/share/polkit-1/rules.d/
 	install -m 0644 config/polkit/50-stained-glass-media.rules $(DESTDIR)$(PREFIX)/share/polkit-1/rules.d/
+	install -D -m 0755 systemd/sg-zram-generator $(DESTDIR)$(PREFIX)/lib/systemd/system-generators/sg-zram-generator
 	install -D -m 0644 config/sysctl/60-stained-glass-ping.conf $(DESTDIR)$(PREFIX)/lib/sysctl.d/60-stained-glass-ping.conf
 	install -D -m 0644 logind/60-stained-glass-vts.conf $(DESTDIR)$(PREFIX)/lib/systemd/logind.conf.d/60-stained-glass-vts.conf
 	install -D -m 0644 config/ssh/05-stained-glass.conf $(DESTDIR)/etc/ssh/sshd_config.d/05-stained-glass.conf
@@ -378,6 +379,10 @@ lint:
 	@sh test/xdg-profile-test.sh
 	@sh test/hive-temp-test.sh
 	@! SG_MUTANT_TEMP_REPAIR_OFF=1 sh test/hive-temp-test.sh >/dev/null 2>&1
+	@sh test/old-install-now-test.sh
+	@sh test/old-install-now-test.sh mutants
+	@sh test/zram-test.sh
+	@sh test/zram-test.sh mutants
 	@sh test/locked-out-test.sh
 	@sh test/locked-out-test.sh mutants
 	@sh test/hive-private-test.sh

@@ -1,0 +1,11 @@
+#!/bin/sh
+# systemd generator: no wait for compressed memory on a kernel that has none (lib/sg-zram).
+# systemd-zram-generator makes dev-zram0.swap whether or not the kernel has zram; without it every start
+# waited 90 seconds for a device that never comes. Such a kernel: the swap unit is masked, for this start.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+R="${SG_ZRAM_ROOT:-}"
+[ -n "${2:-}" ] && [ -x "$R/usr/lib/systemd/system-generators/zram-generator" ] || exit 0
+[ -e "$R/sys/class/zram-control" ] || [ -e "$R/sys/block/zram0" ] && exit 0
+modprobe zram 2>/dev/null && exit 0
+ln -sf /dev/null "$2/dev-zram0.swap"
+exit 0

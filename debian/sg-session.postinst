@@ -16,6 +16,17 @@ case "$1" in
         # for programs that map hundreds of DLLs -- now, not at the next boot
         sysctl -q -p /usr/lib/sysctl.d/50-default.conf >/dev/null 2>&1 || true
 
+        # an Install now under way by the script of a version before 0.1.0-360 would not ask for the
+        # restart (i1816)
+        if [ -r /usr/lib/stained-glass/sg-common.sh ]; then (
+            . /usr/lib/stained-glass/sg-common.sh >/dev/null 2>&1 && sg_old_install_now_restart "${2:-}"
+        ) || true
+        fi
+
+        # Compressed memory (zram, ledger i1822): now, not only from the next
+        # start -- unless this machine has zram of its own
+        /usr/lib/stained-glass/sg-zram setup || true
+
         # Machines installed from images before 2026-09-30 kept the image
         # build's own trixie.sources beside debian.sources: apt warned
         # "Target Packages ... is configured multiple times" on every update

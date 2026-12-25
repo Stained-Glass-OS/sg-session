@@ -1320,6 +1320,19 @@ sg_locked_out_repair() {
     return 0
 }
 
+# An update installed by the Install now of sg-session before 0.1.0-360 (i1816): that script ends early
+# when the update brings a package that was not installed yet, before it asks for the restart, so Settings
+# said "up to date" and no notice came, with the old Wine and session still running. The new package's own
+# install step asks for it then. The notice waits, as always, until the installing has ended
+# (sg-restart-notify; the service's ExecStopPost says so for the old script).
+#   sg_old_install_now_restart OLD-VERSION
+sg_old_install_now_restart() {
+    [ -n "$1" ] && dpkg --compare-versions "$1" lt 0.1.0-360 || return 0
+    [ "$(cat "${SG_UPDATE_STATE:-/run/sg-update}/state" 2>/dev/null)" = installing ] || return 0
+    _rr="${SG_REBOOT_REQUIRED:-/run/reboot-required}"
+    [ -e "$_rr" ] || printf '*** System restart required: updates to Stained Glass OS ***\n' > "$_rr" 2>/dev/null || :
+}
+
 # The words while a session starts (sg-compositor's backdrop, sg-shell's
 # gen-backdrop.py): "Getting things ready" at a person's first sign-in, when
 # the profile is being made, "Welcome" after (the default file) -- as Windows
