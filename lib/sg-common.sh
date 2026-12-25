@@ -181,9 +181,44 @@ sg_desktop_follow() {
     done
 }
 
-# The Wine graphics driver the display path needs. A machine-level fact
-# (multi-user debt D4): sg-prefix-init writes it to HKLM, as SYSTEM, and every
-# user's explorer reads it from there (wine-sg patch 0023).
+# The shell waits for the machine's wineserver (sg-wineserver.service) while that is stopped or starts: a program
+# started in between gets a wineserver of the user's own, without the machine's registry and services, which is ended
+# when the machine's comes (below). By the unit's own state, not the process list: the old server is still in that
+# while it ends ("deactivating"). Only for the server: its process and its socket are there, also while the unit is
+# still "activating" -- the Windows services start then, and one that hangs must not hold the desktop back.
+# Nobody starts a failed one: no wait then. One that is just stopped (by hand) is given 30 s; one that starts or
+# stops is bounded by the unit's own time-outs, and here by five minutes. None on this system: no wait.
+#   sg_wait_machine_wineserver
+sg_wait_machine_wineserver() {
+    [ -z "${SG_MUTANT_SHELL_NO_WAIT:-}" ] || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    _px=${SG_PREFIX:-/var/lib/stained-glass/prefix}
+    _wid="$(stat -c %D "$_px" 2>/dev/null)-$(printf %x "$(stat -c %i "$_px" 2>/dev/null)" 2>/dev/null)"
+    _ww=0 _wi=0   # half seconds
+    while [ "$_ww" -lt 600 ]; do
+        _wp=$(systemctl show -p UnitFileState -p ActiveState -p MainPID sg-wineserver.service 2>/dev/null) || return 0
+        case "$_wp" in *UnitFileState=enabled*) ;; *) return 0 ;; esac
+        _wm=$(printf '%s\n' "$_wp" | sed -n 's/^MainPID=//p')
+        case "$_wp" in
+            *ActiveState=failed*)
+                [ -n "${SG_MUTANT_WAIT_ON_FAILED:-}" ] || { sg_log "the machine's wineserver failed to start: the shell does not wait for it"; return 0; } ;;
+            *ActiveState=active*)
+                [ "${_wm:-0}" -gt 0 ] && [ -d "/proc/$_wm" ] && return 0 ;;
+            *ActiveState=activating*)
+                # sg-wineserver's own script first, then the server in its place, its socket when it listens
+                [ -z "${SG_MUTANT_WAIT_FOR_SERVICES:-}" ] && [ "${_wm:-0}" -gt 0 ] &&
+                    [ "$(cat "/proc/$_wm/comm" 2>/dev/null)" = wineserver ] &&
+                    [ -S "/tmp/.wine-sg-$_wid/server-$_wid/socket" ] && return 0 ;;
+            *ActiveState=inactive*)
+                _wi=$((_wi + 1)); [ "$_wi" -le 60 ] || break ;;
+        esac
+        [ "$_ww" -gt 0 ] || sg_log "the machine's wineserver is not running yet: the shell waits for it"
+        sleep 0.5
+        _ww=$((_ww + 1))
+    done
+    sg_log "the machine's wineserver did not come in $((_ww / 2)) s: the shell starts without waiting for it"
+}
+
 # Run the shell and keep it running (multi-user debt D7): restart it when it
 # dies abnormally, end the session when it exits cleanly (sign-out), and give
 # up if it keeps dying. See sg-run-explorer.  Usage: sg_supervise_shell WxH
@@ -194,6 +229,7 @@ sg_supervise_shell() {
     _crashes=""
     while :; do
         _rc=0
+        sg_wait_machine_wineserver
         wine explorer "/desktop=shell,$_geom" || _rc=$?
         if [ "$_rc" -eq 0 ]; then
             sg_log "shell exited cleanly: ending the session"
@@ -398,6 +434,9 @@ sg_protect_machine_registry() {
     done
 }
 
+# The Wine graphics driver the display path needs. A machine-level fact
+# (multi-user debt D4): sg-prefix-init writes it to HKLM, as SYSTEM, and every
+# user's explorer reads it from there (wine-sg patch 0023).
 sg_graphics_driver() {
     case "${SG_DISPLAY_PATH:-x11}" in
         wayland) echo wayland ;;
@@ -1889,23 +1928,41 @@ sg_wineserver_stale() {
 # that moment) holds the prefix's server directory: the machine's could not
 # start beside it -- "status 2" for good -- and that session was left on a
 # server without the Windows system's services. Ended here (as root, before
-# the machine's starts): its programs were on it alone.
+# the machine's starts): its programs were on it alone. With INT first, as
+# wineserver -k: it then ends its programs itself, for which it gets ten
+# seconds. Ended by TERM or KILL it leaves every program that waits waiting for
+# good: the person's shell among them, which so was never started again, and the
+# screen stayed blank until the sign-out.
 #   sg_wineserver_clear_strays
 sg_wineserver_clear_strays() {
     _px=${SG_PREFIX:-/var/lib/stained-glass/prefix}
     [ -d "$_px" ] || return 0
     _dir="/tmp/.wine-sg-$(stat -c %D "$_px")-$(printf %x "$(stat -c %i "$_px")")"
-    for _sig in TERM KILL; do
-        _found=0
-        for _p in $(pgrep -x wineserver); do
-            [ "$(stat -c %U "/proc/$_p" 2>/dev/null)" = "${SG_SYSTEM_USER:-sgsystem}" ] && continue
-            case "$(readlink "/proc/$_p/cwd" 2>/dev/null)" in
-                "$_dir"/*) kill "-$_sig" "$_p" 2>/dev/null && _found=1
-                           sg_log "ended a stray wineserver of $(stat -c %U "/proc/$_p" 2>/dev/null) on the machine's prefix ($_p)" ;;
-            esac
+    _sigs="INT TERM KILL"
+    [ -z "${SG_MUTANT_STRAY_TERM_FIRST:-}" ] || _sigs="TERM KILL"
+    _said=" "
+    for _sig in $_sigs; do
+        _tries=4
+        [ "$_sig" = INT ] && _tries=${SG_STRAY_INT_TRIES:-20}
+        _sent=" "
+        while :; do
+            _left=0
+            for _p in $(pgrep -x wineserver); do
+                _own=$(stat -c %U "/proc/$_p" 2>/dev/null) || continue
+                [ "$_own" = "${SG_SYSTEM_USER:-sgsystem}" ] && continue
+                case "$(readlink "/proc/$_p/cwd" 2>/dev/null)" in "$_dir"/*) ;; *) continue ;; esac
+                _left=1
+                case "$_sent" in *" $_p "*) continue ;; esac
+                _sent="$_sent$_p "
+                kill "-$_sig" "$_p" 2>/dev/null
+                case "$_said" in *" $_p "*) sg_log "the stray wineserver $_p did not end: sent it $_sig" ;;
+                    *) sg_log "ending a stray wineserver of $_own on the machine's prefix ($_p)"; _said="$_said$_p " ;; esac
+            done
+            [ "$_left" = 1 ] || return 0
+            [ "$_tries" -gt 0 ] || break
+            _tries=$((_tries - 1))
+            sleep 0.5
         done
-        [ "$_found" = 1 ] || return 0
-        sleep 2
     done
 }
 

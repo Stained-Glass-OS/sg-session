@@ -1,3 +1,18 @@
+sg-session (0.1.0-363) unstable; urgency=medium
+
+  * The desktop comes back when the Windows system restarts under a signed-in person (after an update of
+    Wine, or by hand). The shell started again while sg-wineserver was still down, got a wineserver of the
+    person's own, and that one was ended with SIGTERM when the machine's came: the shell then waited on it
+    for good, was never started again, and the screen stayed blank until the sign-out; or the shell ended
+    and the person was signed out, with what they had open (10.0-1361, sg-session 361). The shell now waits
+    until the machine's wineserver runs (by the unit's state and the server's socket, not for the Windows
+    services it starts next; no wait on a failed one, 30 s on a stopped one),
+    and a stray wineserver is asked to end with INT, as wineserver -k does, which ends its programs too.
+    Seen on Wine 12 and 10.0 alike.
+    Gate test/wineserver-wait-test.sh, mutants SHELL_NO_WAIT, WAIT_ON_FAILED, WAIT_FOR_SERVICES, STRAY_TERM_FIRST.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 11:28:33 -0800
+
 sg-session (0.1.0-362) unstable; urgency=medium
 
   * Updates are looked for and downloaded also when the time of the check cannot be recorded, on a
