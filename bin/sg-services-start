@@ -107,12 +107,14 @@ sg_protect_event_logs
 # Steam started as an administrator crashed on its first download without
 # AppData\LocalLow (cryptnet keeps its revocation cache there).
 sg_system_temp() {
-    profile="$SG_PREFIX/drive_c/users/$(id -un)"
     [ -d "$SG_PREFIX/drive_c/users" ] || return 0
-    (umask 022; cd "$SG_PREFIX/drive_c/users" && mkdir -p "$profile" && cd "$profile" && mkdir -p \
-        AppData/Local/Temp AppData/LocalLow AppData/Roaming \
-        Desktop Documents Downloads Music Pictures Videos Favorites Links \
-        Contacts Searches "Saved Games") 2>/dev/null || sg_log "could not make the folders of $profile"
+    # both places: Wine 12 keeps SYSTEM's profile where Windows does
+    for profile in "$SG_PREFIX/drive_c/users/$(id -un)" "$SG_PREFIX/drive_c/windows/system32/config/systemprofile"; do
+        (umask 022; mkdir -p "$profile" && cd "$profile" && mkdir -p \
+            AppData/Local/Temp AppData/LocalLow AppData/Roaming \
+            Desktop Documents Downloads Music Pictures Videos Favorites Links \
+            Contacts Searches "Saved Games") 2>/dev/null || sg_log "could not make the folders of $profile"
+    done
     # ...and the profile, its Temp with it, is SYSTEM's alone, as on Windows (from its first boot)
     sg_system_profile_private "$SG_PREFIX/drive_c" "$(id -un)"
 }

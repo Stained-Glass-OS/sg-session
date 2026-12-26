@@ -379,6 +379,7 @@ lint:
 	@sh test/xdg-profile-test.sh
 	@sh test/hive-temp-test.sh
 	@! SG_MUTANT_TEMP_REPAIR_OFF=1 sh test/hive-temp-test.sh >/dev/null 2>&1
+	@! SG_MUTANT_SEED_NO_SYSTEMPROFILE=1 sh test/hive-temp-test.sh >/dev/null 2>&1
 	@sh test/old-install-now-test.sh
 	@sh test/old-install-now-test.sh mutants
 	@sh test/zram-test.sh
@@ -387,7 +388,7 @@ lint:
 	@sh test/locked-out-test.sh mutants
 	@sh test/hive-private-test.sh
 	@! SG_MUTANT_HIVE_OPEN=1 sh test/hive-private-test.sh >/dev/null 2>&1
-	@for m in SYSTEM_HIVE_OPEN SYSTEM_TEMP_OPEN SYSTEM_PROFILE_OPEN; do ! env SG_MUTANT_$$m=1 sh test/hive-private-test.sh >/dev/null 2>&1 || { echo "hive-private-test: mutant $$m passed"; exit 1; }; done
+	@for m in SYSTEM_HIVE_OPEN SYSTEM_TEMP_OPEN SYSTEM_PROFILE_OPEN SYSTEMPROFILE_OPEN; do ! env SG_MUTANT_$$m=1 sh test/hive-private-test.sh >/dev/null 2>&1 || { echo "hive-private-test: mutant $$m passed"; exit 1; }; done
 	@sh test/shell-supervisor-test.sh
 	@sh test/desktop-follow-test.sh
 	@sh test/update-prepare-test.sh

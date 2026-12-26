@@ -333,6 +333,10 @@ if [ "${SG_SYSTEM_PREFIX:-1}" = "1" ]; then
         # this as root with USER=sgsystem, sg-image 54d96f0): only "id -un"
         # was replaced, and every image since 2026-11-16 seeded the SYSTEM
         # account's literal TEMP into every new user (D15 again, security).
+        # Wine 12 gives the SYSTEM account Windows' own place for its profile,
+        # C:\windows\system32\config\systemprofile, not C:\users\<system>:
+        # its literal TEMP went into the template past the two names below, and
+        # nobody on a new machine could write to their TEMP (netsh, i1852).
         _me=${USER:-$(id -un)}
         _id=$(id -un)
         sed -e '/^\[Volatile Environment\]/,/^$/d' \
@@ -341,9 +345,11 @@ if [ "${SG_SYSTEM_PREFIX:-1}" = "1" ]; then
             -e "s/:\"C:\\\\\\\\users\\\\\\\\$_me\([\\\\\"]\)/:\"%USERPROFILE%\\1/g" \
             -e "s/=\"C:\\\\\\\\users\\\\\\\\$_id\([\\\\\"]\)/=str(2):\"%USERPROFILE%\\1/g" \
             -e "s/:\"C:\\\\\\\\users\\\\\\\\$_id\([\\\\\"]\)/:\"%USERPROFILE%\\1/g" \
+            -e "s/=\"C:\\\\\\\\windows\\\\\\\\\(system32\|syswow64\)\\\\\\\\config\\\\\\\\systemprofile\([\\\\\"]\)/=str(2):\"%USERPROFILE%\\2/gI" \
+            -e "s/:\"C:\\\\\\\\windows\\\\\\\\\(system32\|syswow64\)\\\\\\\\config\\\\\\\\systemprofile\([\\\\\"]\)/:\"%USERPROFILE%\\2/gI" \
             "$_hive" > "$SG_PREFIX/userdef.reg.new"
         mv -f "$SG_PREFIX/userdef.reg.new" "$SG_PREFIX/userdef.reg"
-        _left=$(grep -ci "users\\\\\\\\$_me\\b" "$SG_PREFIX/userdef.reg" || true)
+        _left=$(grep -ci "users\\\\\\\\$_me\\b\|config\\\\\\\\systemprofile\\b" "$SG_PREFIX/userdef.reg" || true)
         sg_log "default user profile seeded from $(basename "$_hive") ($(wc -c < "$SG_PREFIX/userdef.reg") bytes, $_left paths into $_me's profile left)"
     else
         sg_log "WARNING: no hive to seed the default user profile from"

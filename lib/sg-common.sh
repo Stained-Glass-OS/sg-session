@@ -1212,24 +1212,27 @@ sg_hive_private() {
 #   sg_system_profile_private DRIVE_C SYSTEM_USER
 sg_system_profile_private() {
     [ "${SG_MUTANT_SYSTEM_PROFILE_OPEN:-}" = 1 ] && { sg_system_temp_private "$@"; return 0; }
-    _pp="$1/users/$2"
-    if [ ! -d "$_pp" ] || [ -L "$_pp" ]; then return 0; fi
     _pu=$(id -u "$2" 2>/dev/null) || return 0
-    case "$(stat -c %u "$_pp" 2>/dev/null)" in "$_pu"|0) ;; *) return 0 ;; esac
-    chmod go= "$_pp" 2>/dev/null || :
-    command -v setfacl >/dev/null 2>&1 && setfacl -b "$_pp" 2>/dev/null
+    # Wine 12 keeps SYSTEM's profile where Windows does: system32's, and syswow64's for its 32-bit programs
+    for _pp in "$1/users/$2" "$1/windows/system32/config/systemprofile" "$1/windows/syswow64/config/systemprofile"; do
+        case "$_pp" in */systemprofile) [ "${SG_MUTANT_SYSTEMPROFILE_OPEN:-}" = 1 ] && continue ;; esac
+        if [ ! -d "$_pp" ] || [ -L "$_pp" ]; then continue; fi
+        case "$(stat -c %u "$_pp" 2>/dev/null)" in "$_pu"|0) ;; *) continue ;; esac
+        chmod go= "$_pp" 2>/dev/null || :
+        command -v setfacl >/dev/null 2>&1 && setfacl -b "$_pp" 2>/dev/null
+        # what other accounts put there: the top-most of theirs, wherever it is
+        find "$_pp" -xdev -mindepth 1 -name '.untrusted.*' -prune -o \( ! -uid "$_pu" ! -uid 0 \) -prune -print 2>/dev/null |
+        while IFS= read -r _px; do
+            _pn=${_px##*/} _pw=$(stat -c %U "$_px" 2>/dev/null)
+            if mv -f -- "$_px" "${_px%/*}/.untrusted.$(date +%s).$_pn" 2>/dev/null; then
+                sg_log "moved aside '$_px' ($_pw's), another account's file in SYSTEM's profile"
+            fi
+        done
+    done
     if [ -d "$1/users/SYSTEM" ] && [ ! -L "$1/users/SYSTEM" ] && [ "$(stat -c %u "$1/users/SYSTEM")" = "$_pu" ]; then
         chmod go= "$1/users/SYSTEM" 2>/dev/null || :
         command -v setfacl >/dev/null 2>&1 && setfacl -b "$1/users/SYSTEM" 2>/dev/null
     fi
-    # what other accounts put there: the top-most of theirs, wherever it is
-    find "$_pp" -xdev -mindepth 1 -name '.untrusted.*' -prune -o \( ! -uid "$_pu" ! -uid 0 \) -prune -print 2>/dev/null |
-    while IFS= read -r _px; do
-        _pn=${_px##*/} _pw=$(stat -c %U "$_px" 2>/dev/null)
-        if mv -f -- "$_px" "${_px%/*}/.untrusted.$(date +%s).$_pn" 2>/dev/null; then
-            sg_log "moved aside '$_px' ($_pw's), another account's file in SYSTEM's profile"
-        fi
-    done
     sg_system_temp_private "$@"
     return 0
 }
@@ -1293,8 +1296,16 @@ sg_hive_temp_repair() {
         _new="$_h.sg-temp-repair"
         # the hive's content: nobody else's to read, even for a moment (9100)
         ( umask 077
-        awk -v owner="$_owner" '
+        awk -v owner="$_owner" -v sys="$SG_SYSTEM_USER" '
             /^\[/ { env = ($0 ~ /^\[Environment\]( |$)/) }
+            # the SYSTEM account profile of Wine 12, in the template or in a hive that is not SYSTEM'"'"'s
+            env && owner != sys && tolower($0) ~ /^"(temp|tmp)"=(str\(2\):)?"c:\\\\windows\\\\(system32|syswow64)\\\\config\\\\systemprofile[\\"]/ &&
+                ENVIRON["SG_MUTANT_TEMP_REPAIR_OFF"] == "" {
+                v = $0; sub(/=.*$/, "", v)
+                print v "=str(2):\"%USERPROFILE%\\\\AppData\\\\Local\\\\Temp\""
+                changed = 1
+                next
+            }
             env && /^"(TEMP|TMP)"=(str\(2\):)?"[Cc]:\\\\[Uu][Ss][Ee][Rr][Ss]\\\\/ {
                 name = $0
                 sub(/^"(TEMP|TMP)"=(str\(2\):)?"[Cc]:\\\\[Uu][Ss][Ee][Rr][Ss]\\\\/, "", name)

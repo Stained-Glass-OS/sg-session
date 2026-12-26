@@ -13,7 +13,7 @@
 #    (.untrusted.<time>.<name>), never removed; SYSTEM's own files stay.
 #  sg-prefix-init runs both at every boot, sg-services-start the profile one.
 #   sh test/hive-private-test.sh     SG_MUTANT_HIVE_OPEN, _SYSTEM_HIVE_OPEN, _SYSTEM_TEMP_OPEN,
-#                                    _SYSTEM_PROFILE_OPEN (=1): each must FAIL
+#                                    _SYSTEM_PROFILE_OPEN, _SYSTEMPROFILE_OPEN (=1): each must FAIL
 # The other account's files need passwordless sudo -u SG_OTHER (default sgconf); without it
 # those checks are skipped, the rest still run.
 set -u
@@ -71,6 +71,8 @@ chmod 2775 "$PP" "$TT" "$RO"; chmod 2755 "$C/users/SYSTEM"
 if command -v setfacl >/dev/null 2>&1; then
     setfacl -m "u:$ME:rwx" -m d:g::rwx "$TT" 2>/dev/null; setfacl -m "u:$ME:rwx" "$PP" 2>/dev/null
 fi
+for d in system32 syswow64; do mkdir -p "$C/windows/$d/config/systemprofile/AppData/Local/Temp"; chmod 2755 "$C/windows/$d/config" "$C/windows/$d/config/systemprofile"; done
+echo s > "$C/windows/system32/config/systemprofile/AppData/unpacked.exe"
 echo x > "$TT/mine.tmp"; echo cfg > "$RO/Vendor/settings.ini"
 if [ "$HAVE_OTHER" = 1 ]; then
     chmod 2777 "$TT" "$RO"
@@ -81,6 +83,10 @@ closed() { [ -z "$(find "$1" -maxdepth 0 -perm /077)" ]; }
 closed "$PP" && pass "SYSTEM's profile is SYSTEM's alone (no group or other access)" || fail "SYSTEM's profile is $(stat -c %A "$PP")"
 closed "$TT" && pass "SYSTEM's Temp is SYSTEM's alone too" || fail "SYSTEM's Temp is $(stat -c %A "$TT")"
 closed "$C/users/SYSTEM" && pass "and Wine's C:\\users\\SYSTEM" || fail "users/SYSTEM is $(stat -c %A "$C/users/SYSTEM")"
+W12=$C/windows/system32/config/systemprofile
+if closed "$W12" && closed "$C/windows/syswow64/config/systemprofile" && [ -f "$W12/AppData/unpacked.exe" ] && [ "$(mode "$C/windows/system32/config")" = 2755 ]; then
+    pass "and Wine 12's place for it, config\\systemprofile in system32 and syswow64 (its files stay, config itself is unchanged)"
+else fail "config/systemprofile is $(stat -c %A "$W12" "$C/windows/syswow64/config/systemprofile" | tr '\n' ' ')"; fi
 if command -v getfacl >/dev/null 2>&1; then
     if getfacl -cp "$PP" "$TT" 2>/dev/null | grep -qE '^(user|group):[^:]+:|^default:'; then fail "ACL entries left: $(getfacl -cp "$PP" "$TT" | tr '\n' ' ')"
     else pass "with no ACL entries"; fi

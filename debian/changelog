@@ -1,3 +1,17 @@
+sg-session (0.1.0-365) unstable; urgency=high
+
+  * Everyone's TEMP is their own folder on a newly installed machine again (ledger i1852). Wine 12 keeps
+    the SYSTEM account's profile where Windows does, C:\windows\system32\config\systemprofile;
+    sg-prefix-init took only C:\users\<system> out of the Default User template, so every account got
+    SYSTEM's TEMP, which it cannot write to: netsh and ipconfig /renew failed. Hives that have it are put
+    right at the next boot. Machines upgraded from Wine 10 were not affected.
+  * SYSTEM's profile in its new place (and syswow64's, for 32-bit programs) is SYSTEM's alone, as the old
+    one is (0.1.0-281): every account could read what an installer run as SYSTEM unpacked there. It
+    has the standard folders too.
+  * Gates: hive-temp-test (mutant SEED_NO_SYSTEMPROFILE), hive-private-test (mutant SYSTEMPROFILE_OPEN).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 26 Dec 2026 01:26:22 -0800
+
 sg-session (0.1.0-364) unstable; urgency=medium
 
   * An administrator program starts once the compositor manages its display: a window it opened before
