@@ -34,6 +34,16 @@ if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     chmod 700 "$XDG_RUNTIME_DIR"
 fi
 
+# This person's one session. The sign-in screen and Remote Desktop look for
+# another before they start this (sg-greet-bridge, sg-rdp-authd); here it holds
+# for every way in, a remote session started by hand too.
+if ! sg_one_session $$; then
+    _why="$(id -un) is signed in already$([ "${SG_REMOTE:-0}" = 1 ] && echo '' || echo ' on a remote connection'): a second session is not started"
+    sg_log "$_why"
+    logger -t sg-session -p user.warning "$_why" 2>/dev/null || true
+    exit 1
+fi
+
 # The desktop's name, for Linux programs: the portal (xdg-desktop-portal)
 # chooses its backends by it (stainedglass-portals.conf: GTK's), and through
 # it GTK 4, Qt 6 and browsers learn the user's light or dark mode and accent

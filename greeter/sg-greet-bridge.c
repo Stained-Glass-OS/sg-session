@@ -289,6 +289,34 @@ static const char *failure_words( const char *etype, const char *text )
     return text;
 }
 
+/* Whether this person has a session of their own running for Remote Desktop (sg-rdp-authd's unit, there while
+ * several people have accounts here): one person has one session (ledger i1881). systemd answers anyone. */
+static int remote_session( const char *user )
+{
+#ifdef SG_MUTANT_CONSOLE_SECOND_SESSION
+    return 0;
+#else
+    const char *systemctl = getenv( "SG_GREETER_SYSTEMCTL" );
+    const struct passwd *pw = getpwnam( user );
+    char unit[64];
+    int status = 0;
+    pid_t pid;
+
+    if (!pw) return 0;
+    snprintf( unit, sizeof(unit), "sg-rdp-session-%u.service", (unsigned)pw->pw_uid );
+    if ((pid = fork()) < 0) return 0;
+    if (!pid)
+    {
+        int null = open( "/dev/null", O_RDWR );
+        if (null >= 0) { dup2( null, 0 ); dup2( null, 1 ); dup2( null, 2 ); }
+        execl( systemctl ? systemctl : "/usr/bin/systemctl", "systemctl", "is-active", "--quiet", unit, (char *)NULL );
+        _exit( 127 );
+    }
+    while (waitpid( pid, &status, 0 ) < 0 && errno == EINTR) ;
+    return WIFEXITED( status ) && !WEXITSTATUS( status );
+#endif
+}
+
 /* Drives one greetd message and tells the UI what happened. Returns 1 when the
  * session has started and we are done. */
 
@@ -316,7 +344,14 @@ static int handle_greetd_reply( const char *cmd_for_session )
     {
         /* greetd answers "success" to each step; the session only starts once
          * we ask it to, which is what this second exchange is for. */
-        if (cmd_for_session)
+        if (cmd_for_session && remote_session( session_user ))
+        {
+            logmsg( "%s has a session on a remote connection: not signed in a second time", session_user );
+            to_ui( "FAILURE You are already signed in on a remote connection. Connect with Remote Desktop and sign out there first." );
+            greetd_send( "{\"type\":\"cancel_session\"}" );
+            free( greetd_recv() );
+        }
+        else if (cmd_for_session)
         {
             char buf[2048], esc[1024];
             json_escape( cmd_for_session, esc, sizeof(esc) );

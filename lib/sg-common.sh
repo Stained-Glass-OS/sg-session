@@ -304,6 +304,31 @@ sg_end_session_processes() {
     kill -KILL $_es_pids 2>/dev/null || true
 }
 
+# One person has one session (ledger i1881), as on Windows. Two shared the one
+# Windows desktop: the second came up without a taskbar, the screen took its
+# size, and its end took the first one's shell along. The kernel's lock on an
+# open file in the person's own runtime directory, held for as long as process
+# PID lives by a small process of the session's own: nothing else has the
+# descriptor, so it ends with the session, however that ends, and the file
+# itself says nothing. A session that is just ending is waited for.
+# (It looks once a second whether PID is there, and so relies on that number
+# not being given to another process within that second. Held by the session's
+# own process instead, every program of the session would inherit it: the shell
+# cannot open a file that ends with exec.)
+#   sg_one_session PID     0: this is the one; 1: there is another
+sg_one_session() {
+    [ -z "${SG_MUTANT_TWO_SESSIONS:-}" ] && command -v flock >/dev/null 2>&1 || return 0
+    # shellcheck disable=SC2094 # opened once here, never read
+    exec 9>"$XDG_RUNTIME_DIR/sg-session.lock" || return 0
+    if ! flock -w "${SG_ONE_SESSION_WAIT:-5}" 9; then
+        exec 9>&-
+        return 1
+    fi
+    ( while kill -0 "$1" 2>/dev/null; do sleep 1 9>&-; done ) >/dev/null 2>&1 &
+    exec 9>&-
+    return 0
+}
+
 # Where this user's live session publishes its display (multi-user debt D9).
 # Per user: /run/user/<uid> is the user's own 0700 runtime directory, so a second
 # concurrent session neither overwrites nor reads another's. Where there is none

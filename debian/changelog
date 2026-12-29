@@ -1,3 +1,25 @@
+sg-session (0.1.0-366) unstable; urgency=medium
+
+  * One person has one session, as on Windows (ledger i1881). After a Remote Desktop login, signing in
+    at the computer started a second one on the same Windows desktop: it came up without a taskbar, and
+    the end of either took the other one's shell along. Where nobody is signed in at the computer and
+    nobody else has an account there, Remote Desktop now signs the person in at the console -- greetd
+    does, with the password PAM just accepted -- and takes that session over, at the client's size;
+    disconnecting leaves it there, locked. When greetd does not sign them in, the login is refused.
+    With several accounts, or in a domain, a Remote Desktop session stays one of its own, so that the
+    others can still sign in at the computer.
+  * Somebody whose session runs on a remote connection is told so at the sign-in screen, and how to get
+    back to it, in place of a second one; and sg-session-start refuses a second session however it is
+    started (sg_one_session), noted in the journal.
+  * The two processes a Remote Desktop password passes through leave no core dump and are closed to
+    the account's other programs. The password is checked twice per login as before.
+  * Gates: test-rdp (test/rdp-console-test.sh; mutants SG_MUTANT_GREETD_OTHER_NAME, _GREETD_FALLBACK),
+    test/one-session-test.sh (SG_MUTANT_TWO_SESSIONS), test/greeter-remote-test.sh
+    (SG_MUTANT_CONSOLE_SECOND_SESSION). Needs sg-compositor sg108 for the size and to start locked.
+  * test/x-admit-root-test.sh takes a free display number: it failed now and then, and with it lint.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 29 Dec 2026 10:44:13 -0800
+
 sg-session (0.1.0-365) unstable; urgency=high
 
   * Everyone's TEMP is their own folder on a newly installed machine again (ledger i1852). Wine 12 keeps

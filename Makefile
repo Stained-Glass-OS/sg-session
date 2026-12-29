@@ -534,6 +534,12 @@ lint:
 	 SG_XTYPE=build/sg-xtype-mut sh test/xtype-test.sh >/dev/null 2>&1; rc=$$?; rm -f build/sg-xtype-mut; \
 	 [ $$rc -ne 0 ] || { echo "xtype-test: the mutant XTYPE_REVERT_AT_ONCE passed"; exit 1; }
 	@sh test/greeter-lastuser-test.sh || [ $$? -eq 77 ]
+	@sh test/greeter-remote-test.sh || [ $$? -eq 77 ]
+	@$(CC) $(CFLAGS_BRIDGE) -DSG_MUTANT_CONSOLE_SECOND_SESSION -o build/sg-greet-bridge-mut greeter/sg-greet-bridge.c 2>/dev/null && \
+	 SG_BRIDGE=build/sg-greet-bridge-mut sh test/greeter-remote-test.sh >/dev/null 2>&1; rc=$$?; rm -f build/sg-greet-bridge-mut; \
+	 [ $$rc -ne 0 ] || { echo "greeter-remote-test: the mutant CONSOLE_SECOND_SESSION passed"; exit 1; }
+	@sh test/one-session-test.sh || [ $$? -eq 77 ]
+	@! SG_MUTANT_TWO_SESSIONS=1 sh test/one-session-test.sh >/dev/null 2>&1 || { echo "one-session-test: the mutant TWO_SESSIONS passed"; exit 1; }
 	@sh test/live-autologin-test.sh || [ $$? -eq 77 ]
 	@! SG_BRIDGE_CFLAGS=-DSG_MUTANT_AUTOLOGIN_NO_ANSWER sh test/live-autologin-test.sh >/dev/null
 	@sh test/greeter-lastuser-ui-test.sh || [ $$? -eq 77 ]
@@ -594,7 +600,7 @@ lint:
 	@python3 tools/trademark-check.py --allow tools/trademark-allow.txt greeter setup bin lib pdf speech domain rdp broker admin procagent config systemd
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck -s sh -e SC1091 $(BINS) $(LIBS) convert/sg-convert-root convert/hooks/sg-convert convert/scripts/local-premount/sg-convert kernel/85-sg-boot-space.install kernel/94-sg-restore-points.install kernel/95-sg-grub-bios.install test/grub-bios-test.sh test/boot-space-test.sh test/restore-points-test.sh test/boot-health-test.sh test/snapshot-test.sh bin/sg-profile-create bin/sg-app-defaults bin/sg-shared-home bin/sg-eject bin/sg-netbrowse test/netbrowse-test.sh test/discovery-netns-test.sh bin/sg-rdp-cert setup/sg-installd setup/sg-live-setup setup/sg-oobed domain/sg-domain-groups domain/sg-domain-logon test/setup-e2e.sh test/oobe-e2e.sh test/oobe-early-input-test.sh test/oobe-fallback-test.sh test/oobe-user-test.sh test/media-test.sh test/polkit-admins-test.sh test/programdata-repair-test.sh test/programfiles-repair-test.sh test/netmount-guest-test.sh test/netmount-logon-test.sh test/netmount-listing-test.sh test/netmount-signout-test.sh test/netmount-unreachable-test.sh test/netmount-noshare-test.sh test/netmount-savedcred-test.sh test/signout-procs-gate.sh \
-		    test/rdp-stream-e2e.sh test/rdp-shadow-e2e.sh test/scratch-home.sh || exit 1; \
+		    test/rdp-stream-e2e.sh test/rdp-shadow-e2e.sh test/rdp-console-test.sh test/one-session-test.sh test/greeter-remote-test.sh test/scratch-home.sh || exit 1; \
 		echo "shellcheck OK"; \
 	else \
 		echo "shellcheck not installed; skipping (advisory)"; \
@@ -918,6 +924,7 @@ rdp:
 test-rdp: rdp
 	@SG_LIBEXEC=$(CURDIR)/build $(CURDIR)/bin/sg-rdp-check; \
 	    rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
+	@sh test/rdp-console-test.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
 
 # Streaming: a real FreeRDP client into a headless sg-compositor session (the
 # compositor checkout beside this repo), lossless, typed into and clicked.

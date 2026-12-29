@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -103,6 +104,7 @@ int main( void )
     const char *s, *rhost;
     int rc, console, keyring, flags;
 
+    prctl( PR_SET_DUMPABLE, 0 );    /* a password passes through */
     if (!service) service = "stained-glass-remote";
 
     if (read_field( user, sizeof(user) ) < 0 || read_field( g_password, sizeof(g_password) ) < 0)

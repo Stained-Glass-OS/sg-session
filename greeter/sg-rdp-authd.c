@@ -11,6 +11,15 @@
  * keyboard and pointer. A client that disconnects leaves the session running,
  * and the next login for that user reconnects to it, as on Windows.
  *
+ * One person has one session (ledger i1881), as on Windows: two would share the
+ * one Windows desktop, and the second came up without a taskbar and took the
+ * first one's shell along when it ended. So where the sign-in screen is shown
+ * and nobody else has an account, the login starts the ordinary console session
+ * -- greetd, which owns the console, is given the name and the password PAM just
+ * accepted, on the socket only root and the sign-in screen may connect to -- and
+ * takes it over as below. (With several accounts the console stays free for the
+ * others: the lock screen has no "switch user"; the session is headless then.)
+ *
  * A user already signed in at the console has that session taken over, as on
  * Windows: the monitor asks the console's compositor (REMOTE, on its control
  * socket) to move the user's windows to an output of their own, handing it
@@ -63,8 +72,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <stdint.h>
+#include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -118,6 +131,7 @@ enum session_status
     SESSION_FAILED,         /* it could not be started */
     SESSION_NO_CONSOLE,     /* shadow: nobody of that name at the console */
     SESSION_DECLINED,       /* shadow: the person at the console said no (or nothing) */
+    SESSION_KEYRING_OPEN = 0x80,    /* with SESSION_ATTACHED, inside the monitor only */
 };
 /* The TLS certificate and key, read once at startup while still root -- the
  * sshd host-key model. After the privilege drop the listener holds them in
@@ -289,15 +303,18 @@ static int make_remote_seat( const struct passwd *pw, char *seat, size_t seatlen
  * to move the session to a new output, handing it one end of a socketpair as
  * the remote connection -- whose closing gives the session back to the
  * console, locked. Returns the other end, for the stream. */
-static int take_over_console( const char *control, uid_t uid )
+static int take_over_console( const char *control, uid_t uid, const char *size )
 {
-    char req[] = "REMOTE\n", reply[128] = "", cbuf[CMSG_SPACE(sizeof(int))];
-    struct iovec iov = { .iov_base = req, .iov_len = sizeof(req) - 1 };
+    char req[64], reply[128] = "", cbuf[CMSG_SPACE(sizeof(int))];
+    struct iovec iov = { .iov_base = req };
     struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };
     struct cmsghdr *cm;
     int sv[2], fd;
     ssize_t n;
 
+    /* at the client's size; a compositor from before that knew "REMOTE" alone */
+    snprintf( req, sizeof(req), size ? "REMOTE %s\n" : "REMOTE\n", size );
+    iov.iov_len = strlen( req );
     if ((fd = connect_session( control, uid )) < 0) return -1;
     if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv ) < 0) { close( fd ); return -1; }
     memset( cbuf, 0, sizeof(cbuf) );
@@ -310,8 +327,9 @@ static int take_over_console( const char *control, uid_t uid )
         strncmp( reply, "OK remote ", 10 ))
     {
         reply[strcspn( reply, "\n" )] = 0;
-        logmsg( "SESSION console take-over refused by the compositor: %s", reply[0] ? reply : "no answer" );
         close( fd ); close( sv[0] ); close( sv[1] );
+        if (size && !strncmp( reply, "ERR unknown", 11 )) return take_over_console( control, uid, NULL );
+        logmsg( "SESSION console take-over refused by the compositor: %s", reply[0] ? reply : "no answer" );
         return -1;
     }
     reply[strcspn( reply, "\n" )] = 0;
@@ -485,13 +503,184 @@ static int shadow_for( const char *user, const char *spec, int *status )
     return fd;
 }
 
+/* ---- the console's sign-in, through greetd ------------------------------ */
+
+static const char *g_greetd_dir = "/run";
+static const char *g_greeter_user = "sggreet";
+static const char *g_passwd_file = "/etc/passwd";
+static const char *g_domain_file = "/etc/krb5.keytab";
+static int g_greetd_seconds = 30;
+
+/* Whether the console is this person's alone: no other person has an account
+ * here (by the sign-in screen's rule, sg-greet-bridge.c) and the computer is in
+ * no domain, whose people cannot be counted. Else somebody at the computer
+ * would find it locked by a session they cannot get past. */
+static int only_person( const struct passwd *me )
+{
+    struct passwd *pw;
+    FILE *f;
+    int others = 0;
+
+    if (strchr( me->pw_name, '\\' ) || !access( g_domain_file, F_OK )) return 0;
+    if (!(f = fopen( g_passwd_file, "re" ))) return 0;
+    while ((pw = fgetpwent( f )))
+    {
+        const char *sh = pw->pw_shell ? pw->pw_shell : "";
+        if (pw->pw_uid < 1000 || pw->pw_uid >= 60000 || pw->pw_uid == me->pw_uid) continue;
+        if (!sh[0] || strstr( sh, "nologin" ) || strstr( sh, "/false" )) continue;
+        others++;
+    }
+    fclose( f );
+    return !others;
+}
+
+/* The sign-in screen is up: its compositor answers, served by its account. */
+static int sign_in_screen_up(void)
+{
+    struct passwd greeter, *found;     /* not getpwnam's: the caller holds the user's record in that one */
+    char path[600], buf[2048];
+    int fd;
+
+    if (getpwnam_r( g_greeter_user, &greeter, buf, sizeof(buf), &found ) || !found) return 0;
+    snprintf( path, sizeof(path), "%s/greeter/%u/control.sock", g_seat_root, (unsigned)greeter.pw_uid );
+    if ((fd = connect_session( path, greeter.pw_uid )) < 0) return 0;
+    close( fd );
+    return 1;
+}
+
+/* greetd's socket: root made it in /run (nobody else can put one there) and gave it to the sign-in screen's
+ * account, mode 0755: that account and root may connect. An old one, left by a greetd that is gone, does not answer. */
+static int connect_greetd(void)
+{
+    DIR *dir = opendir( g_greetd_dir );
+    struct dirent *e;
+    struct timeval tv = { .tv_sec = g_greetd_seconds };
+    int fd = -1;
+
+    if (!dir) return -1;
+    while (fd < 0 && (e = readdir( dir )))
+    {
+        size_t len = strlen( e->d_name );
+        char path[600];
+        struct ucred cred;
+        socklen_t clen = sizeof(cred);
+
+        if (strncmp( e->d_name, "greetd-", 7 ) || len < 12 || strcmp( e->d_name + len - 5, ".sock" )) continue;
+        snprintf( path, sizeof(path), "%s/%s", g_greetd_dir, e->d_name );
+        if ((fd = connect_unix( path )) < 0) continue;
+        /* greetd itself is at the other end, not the account the socket was given to */
+        if (getsockopt( fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen ) < 0 || cred.uid != geteuid())
+        {
+            close( fd );
+            fd = -1;
+        }
+    }
+    closedir( dir );
+    if (fd >= 0)
+    {
+        setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv) );
+        setsockopt( fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv) );
+    }
+    return fd;
+}
+
+/* One question to greetd and its answer: JSON after a native-endian length. 0 on failure or time-out. */
+static int ask_greetd( int fd, const char *question, char *answer, size_t size )
+{
+    uint32_t len = (uint32_t)strlen( question );
+
+    answer[0] = 0;
+    /* (greetd gone meanwhile is an error, not a SIGPIPE for the monitor) */
+    if (send( fd, &len, sizeof(len), MSG_NOSIGNAL | MSG_MORE ) != sizeof(len) ||
+        send( fd, question, len, MSG_NOSIGNAL ) != (ssize_t)len) return 0;
+    if (read_full( fd, &len, sizeof(len) ) < 0 || len >= size) return 0;
+    if (read_full( fd, answer, len ) < 0) return 0;
+    answer[len] = 0;
+    return 1;
+}
+
+static int json_escape( const char *in, char *out, size_t max )
+{
+    size_t o = 0;
+
+    for (; *in; in++)
+    {
+        unsigned char c = (unsigned char)*in;
+        if (o + 7 >= max) return 0;
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c < 0x20) o += (size_t)snprintf( out + o, max - o, "\\u%04x", c );
+        else out[o++] = (char)c;
+    }
+    out[o] = 0;
+    return 1;
+}
+
+#define IS_ANSWER( answer, type ) (!strncmp( answer, "{\"type\":\"" type "\"", sizeof("{\"type\":\"" type "\"") - 1 ))
+
+/* Sign `user` in at the console. The password is the one PAM accepted for that same name a moment ago; it goes to
+ * greetd only, and every copy made here is wiped before this returns, whatever greetd says -- its answers too, whose
+ * words may repeat what they were given. (The connection's own copy is authenticate()'s to wipe; what FreeRDP keeps in
+ * buffers of its own, in the unprivileged process, was not checked.) greetd checks it itself
+ * (its own PAM stack, as for somebody at the keyboard). 0 when it refused, failed or did not answer in time: the
+ * login is refused then, and no session is started another way. The session starts locked (sg-compositor): whoever is
+ * at the computer has not signed in, and finds it so should the take-over fail. */
+static int console_sign_in( const char *user, const char *pass )
+{
+    static const char start[] = "{\"type\":\"start_session\",\"cmd\":[\"/usr/bin/sg-session-start\"],\"env\":[\"SG_START_LOCKED=1\"]}";
+    char name[6 * MAXFIELD + 8], secret[6 * MAXFIELD + 8] = "", question[6 * MAXFIELD + 128] = "", answer[4096];
+    int fd, ok = 0, told = 0, i;
+
+    if ((fd = connect_greetd()) < 0) { logmsg( "SESSION greetd cannot be reached" ); return 0; }
+    /* a sign-in begun at the console and left at its password would be in the way; there may be none to cancel */
+    if (!ask_greetd( fd, "{\"type\":\"cancel_session\"}", answer, sizeof(answer) )) goto done;
+#ifdef SG_MUTANT_GREETD_OTHER_NAME
+    user = "somebody-else";
+#endif
+    if (!json_escape( user, name, sizeof(name) )) goto done;
+    snprintf( question, sizeof(question), "{\"type\":\"create_session\",\"username\":\"%s\"}", name );
+    if (!ask_greetd( fd, question, answer, sizeof(answer) )) goto done;
+    for (i = 0; i < 8 && IS_ANSWER( answer, "auth_message" ); i++)
+    {
+        if (strstr( answer, "\"auth_message_type\":\"secret\"" ))
+        {
+            int sent;
+
+            if (told++) break;      /* asked again: not a question the password answers */
+            if (!json_escape( pass, secret, sizeof(secret) )) break;
+            snprintf( question, sizeof(question), "{\"type\":\"post_auth_message_response\",\"response\":\"%s\"}", secret );
+            sent = ask_greetd( fd, question, answer, sizeof(answer) );
+            explicit_bzero( secret, sizeof(secret) );
+            explicit_bzero( question, sizeof(question) );
+            if (!sent) goto done;
+        }
+        else if (strstr( answer, "\"auth_message_type\":\"info\"" ) || strstr( answer, "\"auth_message_type\":\"error\"" ))
+        {
+            if (!ask_greetd( fd, "{\"type\":\"post_auth_message_response\"}", answer, sizeof(answer) )) goto done;
+        }
+        else break;
+    }
+    if (IS_ANSWER( answer, "success" ) && ask_greetd( fd, start, answer, sizeof(answer) )) ok = IS_ANSWER( answer, "success" );
+done:
+    explicit_bzero( secret, sizeof(secret) );
+    explicit_bzero( question, sizeof(question) );
+    if (!ok)
+    {
+        logmsg( "SESSION the console did not sign user=%s in (greetd %s)", user,
+                IS_ANSWER( answer, "error" ) ? "refused" : "gave no answer it should" );
+        ask_greetd( fd, "{\"type\":\"cancel_session\"}", answer, sizeof(answer) );
+    }
+    explicit_bzero( answer, sizeof(answer) );
+    close( fd );
+    return ok;
+}
+
 /* Find or start the user's remote session; returns a connection to its
  * privileged socket, or -1 with *status saying why not. */
-static int session_for( const char *user, unsigned width, unsigned height, int *status )
+static int session_for( const char *user, const char *pass, unsigned width, unsigned height, int *status )
 {
     const char *test_cmd = getenv( "SG_RDP_SESSION_CMD" );
-    struct passwd *pw;
-    char seat[512], dir[600], priv[700], console[700], unit[64], lockunit[64], size[32];
+    struct passwd *pw, account;
+    char seat[512], dir[600], priv[700], console[700], unit[64], lockunit[64], size[32], name[MAXFIELD];
     char seatenv[600], sizeenv[64], lockenv[256], pam[64];
     int fd, i;
 
@@ -517,12 +706,18 @@ static int session_for( const char *user, unsigned width, unsigned height, int *
         }
     }
     if (!pw) return -1;
+    /* this login's account, for all that follows: libc's record is anybody's who looks another one up */
+    account = *pw;
+    snprintf( name, sizeof(name), "%s", pw->pw_name );
+    account.pw_name = name;
+    account.pw_passwd = account.pw_gecos = account.pw_dir = account.pw_shell = "";
+    pw = &account;
 
     snprintf( console, sizeof(console), "%s/seat0/%u/control.sock", g_seat_root, (unsigned)pw->pw_uid );
     if ((!test_cmd || getenv( "SG_RDP_CONSOLE_TEST" )) && (fd = connect_session( console, pw->pw_uid )) >= 0)
     {
         close( fd );
-        if ((fd = take_over_console( console, pw->pw_uid )) >= 0)
+        if ((fd = take_over_console( console, pw->pw_uid, size )) >= 0)
         {
             *status = SESSION_ATTACHED;
             return fd;
@@ -543,7 +738,31 @@ static int session_for( const char *user, unsigned width, unsigned height, int *
         return fd;
     }
 
-    /* None running: start one. Its own seat, so its own lock screen. */
+    /* None running. At a console with nobody signed in, and whose it is: that console's, taken over. */
+    if ((!test_cmd || getenv( "SG_RDP_CONSOLE_TEST" )) && only_person( pw ) && sign_in_screen_up())
+    {
+        if (console_sign_in( pw->pw_name, pass ))
+        {
+            logmsg( "SESSION signed in at the console user=%s", user );
+            for (i = 0; i < 600; i++)
+            {
+                struct timespec ts = { 0, 100 * 1000 * 1000 };
+                if ((fd = connect_session( console, pw->pw_uid )) >= 0)
+                {
+                    close( fd );
+                    if ((fd = take_over_console( console, pw->pw_uid, size )) >= 0) *status = SESSION_ATTACHED | SESSION_KEYRING_OPEN;
+                    return fd;
+                }
+                nanosleep( &ts, NULL );
+            }
+            logmsg( "SESSION the console session did not start for user=%s", user );
+        }
+#ifndef SG_MUTANT_GREETD_FALLBACK
+        return -1;
+#endif
+    }
+
+    /* Else one of its own: its own seat, so its own lock screen. */
     unlink( priv );
     snprintf( seatenv, sizeof(seatenv), "SG_SEAT_DIR=%s", seat );
     snprintf( sizeenv, sizeof(sizeenv), "SG_OUTPUT_SIZE=%s", size );
@@ -638,7 +857,7 @@ static void monitor_loop( int fd, const char *helper )
         char user[MAXFIELD], pass[MAXFIELD], rhost[INET6_ADDRSTRLEN] = "", spec[MAXFIELD] = "";
         unsigned char addr[sizeof(struct in6_addr)];
         unsigned char ok;
-        int status = SESSION_FAILED, session = -1;
+        int status = SESSION_FAILED, session = -1, keyring;
 
         /* Reap sessions the gate's command started (systemd owns real ones). */
         while (waitpid( -1, NULL, WNOHANG ) > 0) ;
@@ -663,7 +882,9 @@ static void monitor_loop( int fd, const char *helper )
         if (!ok) sleep( 2 );
         /* Only for a password PAM accepted, and only that user's session. */
         else if (spec[0]) session = shadow_for( user, spec, &status );
-        else session = session_for( user, size[0], size[1], &status );
+        else session = session_for( user, pass, size[0], size[1], &status );
+        keyring = !(status & SESSION_KEYRING_OPEN);     /* else greetd's own sign-in opened it */
+        status &= ~SESSION_KEYRING_OPEN;
         /* The session's keyring opens with the password, as a sign-in at the
          * console opens it (greetd's pam_gnome_keyring). The password check
          * and the session are separate processes here -- the session is
@@ -673,7 +894,7 @@ static void monitor_loop( int fd, const char *helper )
          * pam_gnome_keyring in the remote stack hands it over through the
          * daemon's control socket, as the lock screen's does. */
 #ifndef SG_MUTANT_RDP_KEYRING
-        if (session >= 0 && !spec[0] && !monitor_check( helper, user, pass, rhost, 1 ))
+        if (session >= 0 && !spec[0] && keyring && !monitor_check( helper, user, pass, rhost, 1 ))
             logmsg( "SESSION keyring not opened for user=%s", user );
 #endif
         explicit_bzero( pass, sizeof(pass) );
@@ -1118,6 +1339,14 @@ int main( int argc, char **argv )
     if (seat_root) g_seat_root = seat_root;
     if (getenv( "SG_RDP_BROKER_SOCK" )) g_broker_sock = getenv( "SG_RDP_BROKER_SOCK" );
     if (getenv( "SG_ADMIN_GROUP" )) g_admin_group = getenv( "SG_ADMIN_GROUP" );
+    if (getenv( "SG_RDP_SESSION_CMD" ))     /* the gate's stand-ins; never set in a unit file */
+    {
+        if (getenv( "SG_RDP_GREETD_DIR" )) g_greetd_dir = getenv( "SG_RDP_GREETD_DIR" );
+        if (getenv( "SG_RDP_GREETER_USER" )) g_greeter_user = getenv( "SG_RDP_GREETER_USER" );
+        if (getenv( "SG_RDP_PASSWD_FILE" )) g_passwd_file = getenv( "SG_RDP_PASSWD_FILE" );
+        if (getenv( "SG_RDP_DOMAIN_FILE" )) g_domain_file = getenv( "SG_RDP_DOMAIN_FILE" );
+        if (getenv( "SG_RDP_GREETD_SECONDS" )) g_greetd_seconds = atoi( getenv( "SG_RDP_GREETD_SECONDS" ) );
+    }
     if (!cert_path || !key_path) { fprintf( stderr, "SG_RDP_CERT and SG_RDP_KEY are required\n" ); return 2; }
     if (!(g_cert_pem = read_file( cert_path )) || !(g_key_pem = read_file( key_path )))
     {
@@ -1129,6 +1358,8 @@ int main( int argc, char **argv )
     if (!g_log) g_log = stderr;
 
     if (socketpair( AF_UNIX, SOCK_STREAM, 0, sv ) < 0) return 1;
+    /* passwords pass through both: no core dump, no debugger of the account's */
+    prctl( PR_SET_DUMPABLE, 0 );
     if ((mon = fork()) < 0) return 1;
     if (!mon)
     {
@@ -1142,6 +1373,7 @@ int main( int argc, char **argv )
     /* From here on nothing needs root. Drop before the listener exists. When
      * not started as root (the gate), there is nothing to drop. */
     if (geteuid() == 0 && drop_privileges( account ) < 0) { kill( mon, SIGTERM ); return 1; }
+    prctl( PR_SET_DUMPABLE, 0 );    /* changing the account resets it */
 
     InitializeCriticalSection( &g_monitor_lock );
     winpr_InitializeSSL( WINPR_SSL_INIT_DEFAULT );
