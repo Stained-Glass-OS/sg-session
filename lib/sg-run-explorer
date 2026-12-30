@@ -108,6 +108,10 @@ SG_DESKTOP_GEOMETRY=$GEOM
 ENV
 # (for the programs the broker starts in this session)
 [ -z "${SG_DISPLAY_SET:-}" ] || echo "SG_DISPLAY_SET=$SG_DISPLAY_SET" >> "$(sg_session_env)"
+# Views (experimental): this login's sg-ns server, for what attaches to the
+# session from outside it. Only when the session has one.
+[ -n "${SG_NS_SOCKET:-}" ] && echo "SG_NS_SOCKET=$SG_NS_SOCKET" >> "$(sg_session_env)"
+[ -n "${SG_NS_SRV:-}" ] && echo "SG_NS_SRV=$SG_NS_SRV" >> "$(sg_session_env)"
 
 # The shell is the interactive session and must be on WinSta0. Unset rather
 # than assume: this process may have inherited session 0's station from a

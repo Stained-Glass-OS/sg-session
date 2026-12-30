@@ -256,6 +256,7 @@ install: d3d-probe greeter token-probe procagent polkitagent rdp power portal xe
 	@# Linux programs' old X tray icons (XEmbed) as StatusNotifierItems for sg-sni-bridge
 	install -m 0755 build/sg-xembed-tray $(DESTDIR)$(PREFIX)/libexec/stained-glass/
 	install -m 0755 lib/sg-notify-bridge $(LIBDIR)
+	install -m 0755 lib/sg-notify-files $(LIBDIR)
 	install -m 0644 lib/sg-mklnk.js $(LIBDIR)
 	install -m 0644 config/sg-session.env config/greetd-config.toml $(SHAREDIR)
 	@# Windows programs opened from Linux programs (Firefox's downloads): sg-open-windows-file
@@ -439,8 +440,13 @@ lint:
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/sg-kiosk
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/sg-sni-bridge
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/sg-notify-bridge
+	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' lib/sg-notify-files
 	@python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' test/sni-item.py
 	@sh test/kiosk-test.sh
+	@sh test/views-server-test.sh >/dev/null; rc=$$?; [ $$rc = 0 ] || { sh test/views-server-test.sh | grep -v '^PASS'; [ $$rc = 77 ]; }
+	@! SG_MUTANT_VIEWS_ALWAYS=1 sh test/views-server-test.sh >/dev/null 2>&1 || { echo "views-server mutant (switch not asked) survived"; exit 1; }
+	@SG_MUTANT_VIEWS_NO_TRIAL=1 sh test/views-server-test.sh >/dev/null 2>&1; rc=$$?; [ $$rc != 0 ] && [ $$rc != 77 ] || { echo "views-server mutant (no trial start) survived"; exit 1; }
+	@sh test/views-files-test.sh >/dev/null; rc=$$?; [ $$rc = 0 ] || { sh test/views-files-test.sh | grep -v '^PASS'; [ $$rc = 77 ]; }
 	@sh test/wineserver-wait-test.sh
 	@sh test/powershell-cmd-test.sh
 	@sh test/wine-reload-test.sh

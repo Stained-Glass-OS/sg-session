@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""sg-notify-files -- notifications posted as files, shown as toasts.
+
+Runs the notification file server of per-process views (sg-notifyd, package
+sg-ns: /run/sg/notify in a view) and hands what programs post there to the
+session's notification service (org.freedesktop.Notifications: sg-notify-bridge
+and the toast host), so a notification written as a file is shown, kept and
+answered like any other; what the person does goes back to the program's
+files (its event file, its state).
+
+  sg-notify-files SG-NOTIFYD SOCKET
+
+No other account can post: the server's second socket is not given here.
+A line the server marks as an administrator program's (it cannot come while
+that socket is off) is NOT shown: its mark has to be drawn by the toast host
+from that flag, which it cannot do yet. No program is shown under a name that
+reads as that mark, whatever its file is called.
+
+A Linux program's notification is shown under that program's Start entry
+(name and icon) when it has one, else under its file's name; a Windows
+program's under its file's name (its own entry and icon: not yet). SG_NOTIFY_FILES_LOG=<file> logs, for gates.
+
+Copyright (C) 2026 Stained Glass OS contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+"""
+import os
+import subprocess
+import sys
+
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+LOG = os.environ.get('SG_NOTIFY_FILES_LOG')
+NAME, PATH = 'org.freedesktop.Notifications', '/org/freedesktop/Notifications'
+
+
+def log(msg):
+    if LOG:
+        with open(LOG, 'a', encoding='utf-8') as f:
+            f.write(msg + '\n')
+
+
+def unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        if s[i] == '\\' and i + 1 < len(s):
+            out.append({'n': '\n', 't': '\t', '\\': '\\'}.get(s[i + 1], s[i + 1]))
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return ''.join(out)
+
+
+RESERVED = ('administrator', 'admin program', 'system')
+
+
+def shown_name(name):
+    """The name a program is shown under: its file's name, without control characters, 64
+    characters at most; and never one that reads as the mark of an administrator program (that
+    mark is the toast host's to draw, from the server's flag; a file can be called anything)."""
+    name = ''.join(ch for ch in name if ch.isprintable())[:64].strip()
+    flat = ''.join(ch for ch in name.casefold() if ch.isalnum() or ch == ' ').strip()
+    if not name or (any(flat.startswith(r) for r in RESERVED) and not os.environ.get('SG_MUTANT_FILES_ANY_NAME')):
+        return 'Program'
+    return name
+
+
+class Files:
+    def __init__(self, server, socket):
+        self.proc = subprocess.Popen([server, socket], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.bus = None
+        self.nid = {}    # (key, id) -> the service's number
+        self.back = {}   # the service's number -> (key, id)
+        self.buf = b''
+        GLib.io_add_watch(self.proc.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.from_server)
+
+    def connect(self):
+        if self.bus is None:
+            self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            for sig in ('ActionInvoked', 'NotificationClosed'):
+                self.bus.signal_subscribe(NAME, NAME, sig, PATH, None, Gio.DBusSignalFlags.NONE, self.signal)
+        return self.bus
+
+    def call(self, method, args, reply=None):
+        try:
+            return self.connect().call_sync(NAME, PATH, NAME, method, args, reply, Gio.DBusCallFlags.NONE, 5000, None)
+        except GLib.Error as e:
+            log('ERR %s: %s' % (method, e.message))
+            return None
+
+    def to_server(self, line):
+        try:
+            self.proc.stdin.write((line + '\n').encode())
+            self.proc.stdin.flush()
+        except OSError:
+            pass
+
+    def signal(self, _con, _sender, _path, _iface, sig, params):
+        ident = self.back.get(params[0])
+        if not ident:
+            return
+        if sig == 'ActionInvoked':
+            self.to_server('action\t%s\t%s\t%s' % (ident[0], ident[1], params[1].replace('\t', ' ')[:60]))
+        else:
+            # 1 expired, 2 dismissed by the person, 3 closed by a call (ours: the server knows)
+            if params[1] in (1, 2):
+                self.to_server('closed\t%s\t%s\t%s' % (ident[0], ident[1], 'expired' if params[1] == 1 else 'dismissed'))
+            self.back.pop(params[0], None)
+            self.nid.pop(ident, None)
+
+    def show(self, key, ident, admin, urgency, title, body, actions):
+        exe = key.split(':', 1)[-1].split('\0')[0].replace('\\', '/')
+        name = shown_name(os.path.basename(exe))
+        acts = []
+        for a in actions.split('\n'):
+            if '\t' in a:
+                acts += a.split('\t', 1)
+        hints = {'urgency': GLib.Variant('y', {'low': 0, 'critical': 2}.get(urgency, 1))}
+        if key.startswith('linux:'):
+            # which program posted, by the file server's finding: the notification service shows it
+            # under that program's name and icon (its Start entry), not under this go-between's
+            hints['x-sg-poster-exe'] = GLib.Variant('s', exe)
+        r = self.call('Notify', GLib.Variant('(susssasa{sv}i)', (name, self.nid.get((key, ident), 0), '', title, body, acts, hints, -1)),
+                      GLib.VariantType('(u)'))
+        if r is not None:
+            self.nid[(key, ident)] = r[0]
+            self.back[r[0]] = (key, ident)
+            log('SHOWN %s %s as %d from %s' % (key, ident, r[0], name))
+
+    def line(self, text):
+        f = text.split('\t')
+        if f[0] == 'post' and len(f) >= 8 and f[3] == 'admin=1' and not os.environ.get('SG_MUTANT_FILES_ADMIN_SHOWN'):
+            # An administrator program's: its mark must be drawn by the toast host from this flag and
+            # by nothing a program can set. The host cannot draw it yet, so such a line is not shown
+            # at all (none can come: the server's socket for other accounts is off).
+            log('DROPPED an administrator program\'s notification: no way to draw its mark yet')
+        elif f[0] == 'post' and len(f) >= 8:
+            self.show(f[1], f[2], f[3] == 'admin=1', f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]))
+        elif f[0] == 'update' and len(f) >= 5 and (f[1], f[2]) in self.nid:
+            self.show(f[1], f[2], False, 'normal', unescape(f[3]), unescape(f[4]), '')
+        elif f[0] == 'close' and len(f) >= 4:
+            n = self.nid.pop((f[1], f[2]), None)
+            if n is not None:
+                self.back.pop(n, None)
+                self.call('CloseNotification', GLib.Variant('(u)', (n,)))
+                log('CLOSED %s %s' % (f[1], f[2]))
+
+    def from_server(self, fd, cond):
+        data = os.read(fd, 65536) if cond & GLib.IO_IN else b''
+        if not data:
+            loop.quit()
+            return False
+        self.buf += data
+        while b'\n' in self.buf:
+            one, self.buf = self.buf.split(b'\n', 1)
+            self.line(one.decode('utf-8', 'replace'))
+        return True
+
+
+if len(sys.argv) != 3:
+    sys.exit('usage: sg-notify-files SG-NOTIFYD SOCKET')
+loop = GLib.MainLoop()
+files = Files(sys.argv[1], sys.argv[2])
+try:
+    loop.run()
+finally:
+    files.proc.terminate()

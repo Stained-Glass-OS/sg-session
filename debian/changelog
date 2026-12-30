@@ -1,3 +1,23 @@
+sg-session (0.1.0-368~exp1) trixie-views; urgency=medium
+
+  * EXPERIMENTAL SUITE (trixie-views) ONLY: per-process views (sg-ns).
+    Without the machine's switch file (/etc/sg-ns/views, package sg-views)
+    nothing here does anything.
+  * At sign-in the session starts this login's views server (sg-ns -s)
+    after a trial start in the windows and the linux view; a view that
+    cannot be had means views are off for this login, said in the journal
+    (journalctl -t sg-session) and in $XDG_RUNTIME_DIR/sg-ns/status, and
+    never ends a sign-in.
+  * With views on, the session starts this login's file servers when
+    sg-ns has them: the look and the displays as files, read-only, fed
+    from sg-settingsctl; notifications as files, handed to the session's
+    notification service by sg-notify-files and shown as the posting
+    program's. Each is started again when it ends, three times in all.
+    For this user only: no other account can post.
+  * Provides: sg-session-views.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 31 Dec 2026 19:00:00 -0700
+
 sg-session (0.1.0-367) unstable; urgency=medium
 
   * The programs of the person at the computer keep their own screen's size while somebody else is
@@ -35,7 +55,6 @@ sg-session (0.1.0-366) unstable; urgency=medium
   * test/x-admit-root-test.sh takes a free display number: it failed now and then, and with it lint.
 
  -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 29 Dec 2026 10:44:13 -0800
-
 sg-session (0.1.0-365) unstable; urgency=high
 
   * Everyone's TEMP is their own folder on a newly installed machine again (ledger i1852). Wine 12 keeps

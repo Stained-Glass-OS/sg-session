@@ -121,6 +121,14 @@ else
     sg_log "note: sg-procagent not present; cross-process operations limited"
 fi
 
+# Views (experimental; off unless the machine has /etc/sg-ns/views, which
+# only the experimental package sg-views brings): this login's sg-ns server
+# and its socket's name in SG_NS_SOCKET (sg_views_server, sg-common.sh).
+# Started before the shell: the first Windows program must find it.
+sg_views_server
+# ...and, with views on, the file servers of this session (the look, notifications)
+sg_views_file_servers
+
 # The session's polkit agent: a Linux program that asks to act as an
 # administrator (pkexec: GParted, Timeshift) gets the same consent as "Run as
 # administrator", through the broker. Without an agent polkit just refused.
@@ -186,7 +194,7 @@ case "$SG_DISPLAY_PATH" in
         # journal, and greetd forwards a session's output nowhere; systemd-cat
         # tags it sg-session. Where there is no journal (the dev-box gate),
         # plain exec keeps output on the harness's log.
-        if [ "${SG_LOG_TO_JOURNAL:-1}" = 1 ] && command -v systemd-cat >/dev/null 2>&1 && [ -S /run/systemd/journal/stdout ]; then
+        if sg_journal_wanted && command -v systemd-cat >/dev/null 2>&1 && [ -S /run/systemd/journal/stdout ]; then
             exec systemd-cat -t sg-session -- "$SG_COMPOSITOR" "$@" -- "$SG_LIB/sg-run-explorer" "$GEOM"
         fi
         exec "$SG_COMPOSITOR" "$@" -- "$SG_LIB/sg-run-explorer" "$GEOM"

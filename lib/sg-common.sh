@@ -2150,6 +2150,193 @@ sg_dictate_wanted() {
 }
 
 
+# sg_views_server: per-process views (experimental). With the switch file
+# present, start this login's sg-ns server and export its socket's name.
+#
+# The server makes the one user namespace all of this login's views share,
+# keeps one mount namespace per view, and starts programs in the login
+# namespace for programs that are in a view (a Linux program opened by a
+# Windows one). Wine's loader enters the "windows" view by itself when it
+# finds the socket (wine-sg, group "views"). It is in the session's process
+# group and goes with it; a view goes when its last program has.
+#
+# The socket is this login's own (the runtime directory is the user's: a
+# console login and a Remote Desktop login of one person must not share
+# views by accident). SG_NS_SOCKET is exported for the compositor, the shell
+# and everything they start, and written to the session's environment file
+# (sg-run-explorer) for what attaches later. A program without it (a cron
+# job, a bare ssh login) starts Wine outside views, as released.
+#
+# Without the switch file: no process, no socket, no variable.
+# SG_VIEWS_SWITCH names another switch file (tests).
+#
+# The socket's name is exported only when views work for this login: a
+# machine with views on must never be unable to start its shell. So, in
+# order: can this account have views at all (sg-ns -t: user namespaces may
+# be switched off); does the server come up; and does a trial start of the
+# "windows" and the "linux" view succeed THROUGH that server (sg-ns -o runs
+# the command with SG_NS_FAILED set when the view cannot be had: a recipe
+# in error, a broken drop-in, a socket nobody listens on). If any of it
+# fails, or a trial start does not end in 5 s, the server is stopped, it
+# is logged, and the session goes on without views, as released. (Wine's own callers use sg-ns -o as well, for
+# what breaks later in the session.)
+# What became of views in this login, where a person and "Report a problem"
+# can find it: greetd forwards a session's output nowhere, so a note on
+# stderr alone is a note nobody sees. Each note goes to the journal (tag
+# sg-session, as the compositor's lines do) and the last one is the file
+# $XDG_RUNTIME_DIR/sg-ns/status.
+# Does this run write to the machine's journal? Not under the test harness (test/scratch-home.sh sets
+# SG_GATE_HOME): no test may leave lines in the journal of the machine it runs on, and none has to
+# remember to say so. SG_LOG_TO_JOURNAL says it either way.
+sg_journal_wanted() {
+    if [ -n "${SG_GATE_HOME:-}" ]; then [ "${SG_LOG_TO_JOURNAL:-0}" = 1 ]; else [ "${SG_LOG_TO_JOURNAL:-1}" = 1 ]; fi
+}
+
+sg_views_note() {
+    sg_log "$*"
+    sg_journal_wanted && { printf '%s\n' "$*" | logger -t sg-session -p user.notice 2>/dev/null || true; }
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        { mkdir -p "$XDG_RUNTIME_DIR/sg-ns" && chmod 700 "$XDG_RUNTIME_DIR/sg-ns"; } 2>/dev/null || true
+        printf '%s\n' "$*" > "$XDG_RUNTIME_DIR/sg-ns/status" 2>/dev/null || true
+    fi
+}
+
+sg_views_server() {
+    unset SG_NS_SOCKET
+    if [ -z "${SG_MUTANT_VIEWS_ALWAYS:-}" ]; then
+        [ -e "${SG_VIEWS_SWITCH:-/etc/sg-ns/views}" ] || return 0
+    fi
+    [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v sg-ns >/dev/null 2>&1 || return 0
+    if ! sg-ns -t 2>/dev/null; then
+        sg_views_note "views: off in this session: they cannot be built for $(id -un) here (user namespaces switched off?); programs start outside views"
+        return 0
+    fi
+    _sg_sock="$XDG_RUNTIME_DIR/sg-ns/spawn-${XDG_SESSION_ID:-$$}"
+    # what an earlier login said once is said again in this one
+    rm -f "$XDG_RUNTIME_DIR"/sg-ns/failed.* 2>/dev/null || true
+    SG_NS_SOCKET="$_sg_sock" sg-ns -s &
+    _sg_pid=$!
+    sg_log "started the views' server (pid $_sg_pid) for $(id -un) on $_sg_sock"
+    _sg_n=0
+    while [ ! -S "$_sg_sock" ] && [ "$_sg_n" -lt 50 ] && kill -0 "$_sg_pid" 2>/dev/null; do
+        sleep 0.1; _sg_n=$((_sg_n + 1))
+    done
+    _sg_why=""
+    if ! kill -0 "$_sg_pid" 2>/dev/null; then
+        _sg_why="the server ended at once"
+    elif [ ! -S "$_sg_sock" ]; then
+        _sg_why="the server did not come up"
+    elif [ -z "${SG_MUTANT_VIEWS_NO_TRIAL:-}" ]; then
+        for _sg_v in windows linux; do
+            # (5 s each at the longest: a recipe or a file server that holds the trial must not hold the sign-in)
+            # (the status is taken in an "||" list: the session's script runs under "set -e", and a trial
+            # that fails must end views for this login, not the login)
+            _sg_rc=0
+            # shellcheck disable=SC2016
+            timeout -s KILL 5 env SG_NS_SOCKET="$_sg_sock" sg-ns -o "$_sg_v" sh -c '[ -z "${SG_NS_FAILED:-}" ]' >/dev/null 2>&1 || _sg_rc=$?
+            if [ "$_sg_rc" = 137 ] || [ "$_sg_rc" = 124 ]; then _sg_why="a trial start in the $_sg_v view did not end in 5 s"; break
+            elif [ "$_sg_rc" != 0 ]; then _sg_why="a trial start in the $_sg_v view failed"; break; fi
+        done
+    fi
+    rm -f "$XDG_RUNTIME_DIR"/sg-ns/failed.* 2>/dev/null || true
+    if [ -n "$_sg_why" ]; then
+        kill "$_sg_pid" 2>/dev/null || true
+        sg_views_note "views: off in this session ($_sg_why); programs start outside views. Try: sg-ns -p windows"
+        return 0
+    fi
+    SG_NS_SOCKET="$_sg_sock"
+    export SG_NS_SOCKET
+    sg_views_note "views: on in this session (server pid $_sg_pid, socket $_sg_sock)"
+    return 0
+}
+
+# sg_views_settings_feed: what the settings file server serves (sg-settingsd's
+# feed: "path value" a line). Only what this user can read already: the look
+# (sg-settingsctl look) and the displays (sg-settingsctl display).
+sg_views_settings_feed() {
+    _sg_ctl="${SG_SETTINGSCTL:-sg-settingsctl}"
+    "$_sg_ctl" look 2>/dev/null | awk -F'\t' '/^LOOK /{ sub(/^LOOK /, "", $1); print "look/dark " ($1 == "dark" ? 1 : 0); if ($2 != "") print "look/accent " toupper($2) }'
+    "$_sg_ctl" display 2>/dev/null | awk -F'\t' '
+        /^OUTPUT /{ sub(/^OUTPUT /, "", $1); if ($1 !~ /[\/ ]/) { print "outputs/" $1 "/mode " $2; print "outputs/" $1 "/scale " $3 } }
+        /^PLACE /{ sub(/^PLACE /, "", $1); if ($1 !~ /[\/ ]/) print "outputs/" $1 "/primary " ($7 == "yes" ? 1 : 0) }'
+}
+
+# sg_views_file_servers: with views on, the session's file servers for them
+# (package sg-ns, when it has them): the look, read-only (/run/sg/settings in a
+# view), kept current from sg-settingsctl; notifications (/run/sg/notify),
+# handed to the session's notification service by sg-notify-files. Each for
+# this user only: the notification server's socket for other accounts is NOT
+# given (no other account can post). Then the views are looked over, so the
+# ones built by the trial start get the mounts. Nothing here can fail a
+# sign-in: without the servers a view has no such files, and says nothing.
+sg_views_file_servers() {
+    unset SG_NS_SRV
+    [ -n "${SG_NS_SOCKET:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
+    _sg_fs="${SG_NS_LIBEXEC:-/usr/libexec/sg-ns}"
+    [ -x "$_sg_fs/sg-settingsd" ] || [ -x "$_sg_fs/sg-notifyd" ] || return 0
+    # This LOGIN's, named as the views server's socket is: a second login of the same person has its
+    # own servers, feed and names, and neither takes nor removes the other's.
+    _sg_id="${XDG_SESSION_ID:-$$}"
+    [ -n "${SG_MUTANT_VIEWS_FILES_PER_USER:-}" ] && _sg_id=user
+    _sg_srv="$XDG_RUNTIME_DIR/sg/srv-$_sg_id"
+    { mkdir -p "$_sg_srv" && chmod 700 "$XDG_RUNTIME_DIR/sg" "$_sg_srv"; } 2>/dev/null || return 0
+    _sg_st="$XDG_RUNTIME_DIR/sg-ns/status-files-$_sg_id"
+    mkdir -p "$XDG_RUNTIME_DIR/sg-ns" 2>/dev/null || true
+    : > "$_sg_st" 2>/dev/null || true
+    if [ -x "$_sg_fs/sg-settingsd" ]; then
+        _sg_feed="$XDG_RUNTIME_DIR/sg/settings-$_sg_id.feed"
+        sg_views_settings_feed > "$_sg_feed" 2>/dev/null || true
+        sg_views_keep settings "$_sg_st" "$_sg_fs/sg-settingsd" "$_sg_srv/settings" "$_sg_feed" &
+        _sg_spid=$!
+        # kept current while its keeper runs (the server reads the feed again by itself)
+        # (with the session's environment as it is by then: the servers are started before the
+        # compositor is, and the displays are asked of it; found in the VM round, no display was served)
+        ( while kill -0 "$_sg_spid" 2>/dev/null; do
+              sleep "${SG_VIEWS_FEED_EVERY:-5}"
+              _sg_env=$(sg_session_env)
+              # shellcheck disable=SC1090
+              if [ -z "${SG_MUTANT_VIEWS_FEED_OLD_ENV:-}" ] && [ -r "$_sg_env" ]; then . "$_sg_env"; export WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR 2>/dev/null || true; fi
+              sg_views_settings_feed > "$_sg_feed.new" 2>/dev/null || continue
+              if cmp -s "$_sg_feed.new" "$_sg_feed"; then rm -f "$_sg_feed.new"; else mv "$_sg_feed.new" "$_sg_feed"; fi
+          done ) &
+        sg_log "views: the settings file server (kept by pid $_sg_spid) on $_sg_srv/settings"
+    fi
+    if [ -x "$_sg_fs/sg-notifyd" ] && [ -x "$SG_LIB/sg-notify-files" ]; then
+        sg_views_keep notification "$_sg_st" "$SG_LIB/sg-notify-files" "$_sg_fs/sg-notifyd" "$_sg_srv/notify" &
+        sg_log "views: the notification file server (kept by pid $!) on $_sg_srv/notify"
+    fi
+    _sg_n=0
+    while [ "$_sg_n" -lt 30 ] && { { [ -x "$_sg_fs/sg-settingsd" ] && [ ! -S "$_sg_srv/settings" ]; } || { [ -x "$_sg_fs/sg-notifyd" ] && [ ! -S "$_sg_srv/notify" ]; }; }; do
+        sleep 0.1; _sg_n=$((_sg_n + 1))
+    done
+    SG_NS_SRV="$_sg_srv"
+    export SG_NS_SRV
+    [ -n "${SG_MUTANT_VIEWS_NO_LOOK_OVER:-}" ] && return 0
+    for _sg_v in windows linux; do
+        timeout -s KILL 10 sg-ns -r "$_sg_v" >/dev/null 2>&1 || true
+    done
+    return 0
+}
+
+# sg_views_keep NAME STATUS-FILE COMMAND...: a file server of this login, started again when it ends
+# (three times in all, a second apart), then given up with a line in the status file
+# ($XDG_RUNTIME_DIR/sg-ns/status-files-<login>) and the journal. A server that is gone has no socket: a
+# view built or looked over after that has no such files, which a program can see for itself.
+sg_views_keep() {
+    _sgk_name=$1; _sgk_st=$2; shift 2
+    _sgk_n=0
+    while [ "$_sgk_n" -lt "${SG_VIEWS_KEEP_TRIES:-3}" ]; do
+        "$@" || true
+        _sgk_n=$((_sgk_n + 1))
+        [ -e "$_sgk_st" ] || return 0      # the login is over (its status file went with the runtime directory)
+        sleep 1
+    done
+    _sgk_line="views: the $_sgk_name file server ended $_sgk_n times: off in this session"
+    printf '%s\n' "$_sgk_line" >> "$_sgk_st" 2>/dev/null || true
+    sg_journal_wanted && { printf '%s\n' "$_sgk_line" | logger -t sg-session -p user.notice 2>/dev/null || true; }
+    return 0
+}
+
 # sg_procagent_supervise AGENT PREFIX SESSION_PID: keep the user's process agent
 # (sg-procagent, ADR 0014) running for as long as the session's process lives.
 # The machine's wineserver (SYSTEM) reaches this user's threads only through it:

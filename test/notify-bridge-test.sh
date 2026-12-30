@@ -17,7 +17,9 @@
 #   - GetCapabilities says actions, body, persistence;
 #   - a launcher entry (com.canonical.Unity.LauncherEntry Update: count, progress, urgent, each
 #     only when it changes) goes to the host whole, as LAUNCHER <the app's ID> count progress urgent.
-# Mutants (environment): SG_MUTANT_NOTIFY_NO_APPID, SG_MUTANT_NOTIFY_NO_ACTIONS, SG_MUTANT_NOTIFY_NO_LAUNCHER.
+#   - a notification posted as a file (the go-between sg-notify-files names the poster): the poster's
+#     toast; the same hint from any other sender is not taken.
+# Mutants (environment): SG_MUTANT_NOTIFY_POSTER_IGNORED, SG_MUTANT_NOTIFY_NO_APPID, SG_MUTANT_NOTIFY_NO_ACTIONS, SG_MUTANT_NOTIFY_NO_LAUNCHER.
 # Its sockets are a private bus's: run it in a network namespace of its own (the Makefile does,
 # through SG_NETNS when given).
 set -u
@@ -90,6 +92,10 @@ sleep 0.5
 printf 'EXPIRED 3\n' > "$T/inj"; sleep 0.5
 N 'gate-tool' 0 '' 'Brief' 'gone soon' "[]" "{'transient': <true>}" 'int32 -1' > "$T/n4"
 sleep 0.5
+# posted as a file (per-process views): the go-between sg-notify-files says which program posted
+N 'not-the-go-between' 0 '' 'Claimed' 'by a hint' "[]" "{'x-sg-poster-exe': <'/usr/bin/gate-mail'>}" 'int32 -1' > "$T/n5"
+python3 "$T/sg-notify-files" > "$T/n6" 2>&1
+sleep 0.5
 printf 'EXPIRED 4\n' > "$T/inj"; sleep 1
 E() { gdbus emit --session -o /com/canonical/unity/launcherentry/1 -s com.canonical.Unity.LauncherEntry.Update "\$@"; }
 E "'application://org.gate.Mail.desktop'" "{'count': <int64 3>, 'count-visible': <true>}"; sleep 0.5
@@ -106,6 +112,15 @@ cat > "$T/bus.conf" <<'EOF'
   <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
 </busconfig>
 EOF
+cat > "$T/sg-notify-files" <<'PYEOF'
+import gi
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+print(bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+      GLib.Variant('(susssasa{sv}i)', ('gate-mail', 0, '', 'Posted as a file', 'by gate-mail', [], {'x-sg-poster-exe': GLib.Variant('s', '/usr/bin/gate-mail')}, -1)),
+      GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 5000, None))
+PYEOF
 timeout -s KILL 60 dbus-run-session --config-file="$T/bus.conf" -- sh "$T/inner.sh"
 sed 's/^/      /' "$T/host.in" 2>/dev/null; sed 's/^/      sig: /' "$T/signals" 2>/dev/null
 
@@ -119,6 +134,8 @@ case "$L1" in *'content="Open"'*|*'arguments="default"'*) fail "\"default\" made
 case "$L1" in *'<image placement="appLogoOverride" src="file:///C:/cache%20dir/1.png"/>'*) [ -s "$T/cache/1.png" ] && pass "its picture: the app's icon, a PNG Wine reads (file: URL)" || fail "no PNG" ;;
     *) fail "picture: $L1" ;; esac
 grep -qx 'ActionInvoked 1 reply' "$T/signals" && grep -qx 'NotificationClosed 1 2' "$T/signals" && pass "a button clicked: ActionInvoked, then NotificationClosed (2)" || fail "signals after the click: $(tr '\n' '|' < "$T/signals" 2>/dev/null)"
+case "$(grep "<text>Posted as a file</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxApp.org.gate.Mail	Gate Mail	"*) pass "posted as a file: shown as the program the go-between names (its Start entry), not as the go-between" ;; *) fail "posted as a file: $(grep "Posted as a file" "$T/host.in")" ;; esac
+case "$(grep "<text>Claimed</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.not-the-go-between	"*) pass "...and that word is taken from the go-between only: another sender's hint is not" ;; *) fail "a poster hint from any sender: $(grep "Claimed" "$T/host.in")" ;; esac
 case "$(line 2)" in "SHOW 2	SG.LinuxNotify.gate-tool	gate-tool	"*) pass "a program with no .desktop file: SG.LinuxNotify.<its name>" ;; *) fail "second: $(line 2)" ;; esac
 grep -qx 'HIDE 2' "$T/host.in" && grep -qx 'NotificationClosed 2 3' "$T/signals" && pass "CloseNotification: hidden, NotificationClosed (3)" || fail "close: $(grep HIDE "$T/host.in")"
 grep -q '(uint32 3,)' "$T/n3b" && [ "$(grep -c '^SHOW 3	' "$T/host.in")" = 2 ] && pass "replaces_id: the same number, shown again" || fail "replace: $(cat "$T/n3b")"

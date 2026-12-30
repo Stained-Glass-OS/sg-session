@@ -227,11 +227,22 @@ class Bridge:
         except (BrokenPipeError, OSError):
             self.loop.quit()
 
-    def sender_exe(self, sender):
+    def sender_exe(self, sender, hints=None):
         try:
             pid = self.con.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                      'GetConnectionUnixProcessID', GLib.Variant('(s)', (sender,)),
                                      GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+            # Notifications posted as files (per-process views) come through sg-notify-files, which
+            # says which program posted (the file server's own finding): that program is the one
+            # shown, not the go-between. Taken from that go-between only; any other sender's word
+            # for it is not (it has the desktop-entry hint, like every program).
+            poster = (hints or {}).get('x-sg-poster-exe')
+            if poster and not os.environ.get('SG_MUTANT_NOTIFY_POSTER_IGNORED'):
+                with open('/proc/%d/cmdline' % pid, 'rb') as f:
+                    args = f.read().split(b'\0')
+                if os.stat('/proc/%d' % pid).st_uid == os.getuid() and any(
+                        a.endswith(b'/sg-notify-files') for a in args[:3]):
+                    return os.path.basename(str(poster))
             return os.path.basename(os.readlink('/proc/%d/exe' % pid))
         except (GLib.Error, OSError):
             return ''
@@ -275,7 +286,7 @@ class Bridge:
         nid = replaces if replaces in self.notes else self.next_id
         if nid == self.next_id:
             self.next_id += 1
-        entry = self.desktop.find(hints.get('desktop-entry', ''), self.sender_exe(sender), app_name)
+        entry = self.desktop.find(hints.get('desktop-entry', ''), self.sender_exe(sender, hints), app_name)
         if entry and not os.environ.get('SG_MUTANT_NOTIFY_NO_APPID'):
             aumid = PREFIX + entry
             name = self.desktop.by_id[entry]['name'] or app_name or entry
