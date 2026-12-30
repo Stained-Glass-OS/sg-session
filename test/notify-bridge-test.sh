@@ -131,10 +131,10 @@ def notify(name, title, body, hints):
         GLib.Variant('(susssasa{sv}i)', (name, 0, '', title, body, [], {k: GLib.Variant('s', v) for k, v in hints.items()}, -1)),
         GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 5000, None)[0]
 print(notify('gate-mail', 'Posted as a file', 'by gate-mail', {'x-sg-poster-exe': '/usr/bin/gate-mail'}))
-TOAST = ('<toast launch="open"><visual><binding template="ToastGeneric"><text>Own toast</text><text>with &amp; parts</text>'
+TOAST = ('<toast launch="open" activationType="protocol"><visual><binding template="ToastGeneric"><text>Own toast</text><text>with &amp; parts</text>'
          '<image src="file:///etc/passwd"/><evil onload="x">gone</evil></binding></visual>'
-         '<actions><input id="reply" type="text"/><action content="Send" arguments="send" imageUri="http://x/y.png"/></actions>'
-         '<audio src="ms-winsoundevent:x"/></toast>')
+         '<actions><input id="reply" type="text"/><action content="Send" arguments="send" imageUri="http://x/y.png" activationType="protocol"/></actions>'
+         '<audio src="C:/windows/media/x.wav" silent="true"/></toast>')
 print(notify('wine-prog', 'Own toast', 'plain body', {'x-sg-app': 'org.gate.Mail', 'x-sg-toast': TOAST}))
 print(notify('wine-prog', 'Unregistered', 'b', {'x-sg-poster-exe': 'C:/apps/wine-prog.exe', 'x-sg-app': 'Contoso.Program', 'x-sg-toast': TOAST.replace('Own toast', 'Unregistered')}))
 print(notify('wine-prog', 'Reserved', 'b', {'x-sg-poster-exe': 'C:/apps/wine-prog.exe', 'x-sg-app': 'Administrator program'}))
@@ -166,7 +166,8 @@ case "$(grep "<text>Posted as a file</text>" "$T/host.in")" in "SHOW "*"	SG.Linu
 case "$(grep "<text>Claimed</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.not-the-go-between	"*) pass "...and that word is taken from the go-between only: another sender's hint is not" ;; *) fail "a poster hint from any sender: $(grep "Claimed" "$T/host.in")" ;; esac
 own=$(grep "<text>Own toast</text>" "$T/host.in")
 case "$own" in "SHOW "*"	SG.LinuxApp.org.gate.Mail	Gate Mail	<toast launch=\"open\">"*"<text>with &amp; parts</text>"*) pass "a toast of the program's own, with its application ID: shown as given, under that Start entry" ;; *) fail "own toast: $own" ;; esac
-case "$own" in *passwd*|*evil*|*gone*|*imageUri*|*audio*|*http:*) fail "something of the toast that must not pass did: $own" ;; *) pass "...without the picture it named by path, the unknown element and what was in it, the sound, the remote address" ;; esac
+case "$own" in *passwd*|*evil*|*gone*|*imageUri*|*x.wav*|*http:*|*activationType*) fail "something of the toast that must not pass did: $own" ;; *) pass "...without the picture it named by path, the unknown element and what was in it, the sound file, the remote address, and never as something the host opens itself (activationType)" ;; esac
+case "$own" in *'<audio silent="true"/>'*) pass "...its wish to be silent is kept" ;; *) fail "audio silent: $own" ;; esac
 case "$own" in *'<input id="reply" type="text"/>'*'<action content="Send" arguments="send"/>'*) pass "...with its input field and its button" ;; *) fail "input and action: $own" ;; esac
 case "$(grep "<text>Unregistered</text>" "$T/host.in")" in "SHOW "*"	Contoso.Program	wine-prog	"*) pass "an application ID that no Start entry has: sent as the ID, with the name already found for the program" ;; *) fail "unregistered: $(grep Unregistered "$T/host.in")" ;; esac
 case "$(grep "<text>Reserved</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.wine-prog	wine-prog	"*) pass "an application ID that reads as the administrator mark is not used" ;; *) fail "reserved app: $(grep Reserved "$T/host.in")" ;; esac

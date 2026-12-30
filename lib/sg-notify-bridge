@@ -79,14 +79,15 @@ MAX_ACTIONS = 5
 TOAST_MAX = 16384
 # what a toast handed in by a program may hold: these elements and attributes, nothing else
 TOAST_KEEP = {
-    'toast': ('launch', 'scenario', 'duration', 'activationType'),
+    'toast': ('launch', 'scenario', 'duration'),
     'visual': (),
     'binding': ('template',),
     'text': ('placement', 'hint-maxLines'),
     'group': (), 'subgroup': (),
     'progress': ('title', 'value', 'valueStringOverride', 'status'),
     'actions': (),
-    'action': ('content', 'arguments', 'activationType', 'placement', 'hint-inputId'),
+    'action': ('content', 'arguments', 'placement', 'hint-inputId'),
+    'audio': ('silent', 'src'),            # src: an event of the sound scheme only (below)
     'input': ('id', 'type', 'placeHolderContent', 'title', 'defaultInput'),
     'selection': ('id', 'content'),
 }
@@ -107,8 +108,10 @@ def app_id_ok(app):
 def clean_toast(xml):
     """A toast a program handed in, as hostile input: nothing with a document type or entities of
     its own, no more than 16 KiB, only the elements and attributes above (anything else is left
-    out with what is in it), and NO picture or sound it names (image, audio, any src: a picture
-    comes as bytes, by another way). Returns the toast written anew, or None."""
+    out with what is in it), and NO picture or sound file it names (image, any src but an event
+    of the sound scheme: a picture comes as bytes, by another way). No activationType: the host
+    never opens an address a toast names; a click goes back to the program that posted, which
+    opens what it meant to itself. Returns the toast written anew, or None."""
     import xml.etree.ElementTree as ET
     # (no document type, entity declaration, comment, CDATA or processing instruction: a toast needs none)
     if not xml or len(xml.encode('utf-8', 'replace')) > TOAST_MAX or '<!' in xml or '<?' in xml:
@@ -126,6 +129,8 @@ def clean_toast(xml):
         out = '<' + el.tag
         for k in TOAST_KEEP[el.tag]:
             v = el.get(k)
+            if el.tag == 'audio' and k == 'src' and not re.fullmatch(r'ms-winsoundevent:[A-Za-z0-9.]{1,64}', v or ''):
+                continue
             if v is not None and not v.lower().startswith(('http:', 'https:', 'file:', 'ms-appx', 'ms-appdata', '\\\\')):
                 out += ' %s=%s' % (k, quoteattr(v[:1024]))
         inner = escape(el.text or '') if el.tag == 'text' else ''
