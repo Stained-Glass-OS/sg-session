@@ -70,10 +70,70 @@ XML = """
   </interface>
 </node>"""
 CAPS = ['actions', 'body', 'icon-static', 'persistence']
+OWN_IFACE = 'page.freesoft.StainedGlass.Notifications'   # Input(u id, s name, s value): to the poster's go-between only
 PREFIX = 'SG.LinuxApp.'
 OTHER_PREFIX = 'SG.LinuxNotify.'
 ICON_PX = 48
 MAX_ACTIONS = 5
+
+TOAST_MAX = 16384
+# what a toast handed in by a program may hold: these elements and attributes, nothing else
+TOAST_KEEP = {
+    'toast': ('launch', 'scenario', 'duration', 'activationType'),
+    'visual': (),
+    'binding': ('template',),
+    'text': ('placement', 'hint-maxLines'),
+    'group': (), 'subgroup': (),
+    'progress': ('title', 'value', 'valueStringOverride', 'status'),
+    'actions': (),
+    'action': ('content', 'arguments', 'activationType', 'placement', 'hint-inputId'),
+    'input': ('id', 'type', 'placeHolderContent', 'title', 'defaultInput'),
+    'selection': ('id', 'content'),
+}
+RESERVED_APP = ('administrator', 'admin program', 'system')
+
+
+def app_id_ok(app):
+    """An application ID a program gave for itself, or '' when it may not be used: one line of
+    printable characters, not one of this system's own IDs (SG.*), not a reserved wording."""
+    app = app.strip()
+    flat = ''.join(ch for ch in app.casefold() if ch.isalnum() or ch == ' ').strip()
+    if not app or len(app) > 256 or not app.isprintable() or app.upper().startswith('SG.') \
+            or any(flat.startswith(r) for r in RESERVED_APP):
+        return ''
+    return app
+
+
+def clean_toast(xml):
+    """A toast a program handed in, as hostile input: nothing with a document type or entities of
+    its own, no more than 16 KiB, only the elements and attributes above (anything else is left
+    out with what is in it), and NO picture or sound it names (image, audio, any src: a picture
+    comes as bytes, by another way). Returns the toast written anew, or None."""
+    import xml.etree.ElementTree as ET
+    # (no document type, entity declaration, comment, CDATA or processing instruction: a toast needs none)
+    if not xml or len(xml.encode('utf-8', 'replace')) > TOAST_MAX or '<!' in xml or '<?' in xml:
+        return None
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return None
+    if root.tag != 'toast':
+        return None
+
+    def write(el, depth):
+        if el.tag not in TOAST_KEEP or depth > 8:
+            return ''
+        out = '<' + el.tag
+        for k in TOAST_KEEP[el.tag]:
+            v = el.get(k)
+            if v is not None and not v.lower().startswith(('http:', 'https:', 'file:', 'ms-appx', 'ms-appdata', '\\\\')):
+                out += ' %s=%s' % (k, quoteattr(v[:1024]))
+        inner = escape(el.text or '') if el.tag == 'text' else ''
+        inner += ''.join(write(c, depth + 1) for c in el)
+        return out + ('>%s</%s>' % (inner, el.tag) if inner else '/>')
+
+    out = write(root, 0)
+    return out if '<binding' in out else None
 
 LOG = os.environ.get('SG_NOTIFY_BRIDGE_LOG')
 
@@ -227,6 +287,20 @@ class Bridge:
         except (BrokenPipeError, OSError):
             self.loop.quit()
 
+    def from_files(self, sender):
+        """Is the sender sg-notify-files, the go-between of notifications posted as files? Only
+        its word is taken for who posted, under which application, and with which toast."""
+        try:
+            pid = self.con.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                     'GetConnectionUnixProcessID', GLib.Variant('(s)', (sender,)),
+                                     GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 2000, None).unpack()[0]
+            with open('/proc/%d/cmdline' % pid, 'rb') as f:
+                args = f.read().split(b'\0')
+            return os.stat('/proc/%d' % pid).st_uid == os.getuid() and any(
+                a.endswith(b'/sg-notify-files') for a in args[:3])
+        except (GLib.Error, OSError):
+            return False
+
     def sender_exe(self, sender, hints=None):
         try:
             pid = self.con.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
@@ -293,6 +367,20 @@ class Bridge:
         else:
             aumid = OTHER_PREFIX + (re.sub(r'[^A-Za-z0-9.-]+', '-', app_name).strip('-') or 'Linux')
             name = app_name or 'Linux app'
+        # Posted as a file with an application ID and a toast of its own (a Windows program through
+        # Wine): from the go-between only. The ID is the program's own word for which Start entry it
+        # is shown under (as desktop-entry is, above); it is never one of ours or a reserved name,
+        # and one that no Start entry has is shown under the name already found (the host gives a
+        # registered ID its own name and icon, and an unregistered one the name sent here).
+        own_toast = None
+        if (hints.get('x-sg-app') or hints.get('x-sg-toast')) and self.from_files(sender) \
+                and not os.environ.get('SG_MUTANT_NOTIFY_APP_IGNORED'):
+            app = app_id_ok(str(hints.get('x-sg-app') or ''))
+            if app in self.desktop.by_id:
+                aumid, name = PREFIX + app, self.desktop.by_id[app]['name'] or name
+            elif app:
+                aumid = app
+            own_toast = clean_toast(str(hints.get('x-sg-toast') or ''))
         attrs = ' launch="default"'
         urgency = hints.get('urgency', 1)
         if urgency == 2 or timeout == 0 or hints.get('resident'):
@@ -312,6 +400,11 @@ class Bridge:
                 xml += '<action content=%s arguments=%s/>' % (quoteattr(label or key), quoteattr(key))
             xml += '</actions>'
         xml += '</toast>'
+        if own_toast:
+            # the program's own toast, cleaned; its picture is the one handed over as bytes
+            xml = own_toast
+            if pic:
+                xml = xml.replace('</binding>', '<image placement="appLogoOverride" src=%s/></binding>' % quoteattr(pic), 1)
         xml = xml.replace('\n', '&#10;').replace('\t', '&#9;').replace('\r', '')
         self.notes[nid] = (sender, {k: hints[k] for k in ('transient', 'resident') if k in hints})
         self.send('SHOW %d\t%s\t%s\t%s' % (nid, aumid, name.replace('\t', ' ').replace('\n', ' '), xml))
@@ -389,7 +482,12 @@ class Bridge:
         note = self.notes.get(nid)
         if note is None:
             return
-        if verb == 'ACT':
+        if verb == 'INPUT':
+            # what the person typed or chose in the toast: INPUT <id>\t<name>\t<value>, before its ACT
+            name, _, value = arg.partition('\t')
+            self.con.emit_signal(note[0], PATH, OWN_IFACE, 'Input', GLib.Variant('(uss)', (nid, name[:64], value[:256])))
+            log('input %d %s' % (nid, name))
+        elif verb == 'ACT':
             key = arg or 'default'
             self.con.emit_signal(None, PATH, IFACE, 'ActionInvoked', GLib.Variant('(us)', (nid, key)))
             log('action %d %s' % (nid, key))

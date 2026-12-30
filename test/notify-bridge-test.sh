@@ -19,7 +19,10 @@
 #     only when it changes) goes to the host whole, as LAUNCHER <the app's ID> count progress urgent.
 #   - a notification posted as a file (the go-between sg-notify-files names the poster): the poster's
 #     toast; the same hint from any other sender is not taken.
-# Mutants (environment): SG_MUTANT_NOTIFY_POSTER_IGNORED, SG_MUTANT_NOTIFY_NO_APPID, SG_MUTANT_NOTIFY_NO_ACTIONS, SG_MUTANT_NOTIFY_NO_LAUNCHER.
+#   - with an application ID and a toast of its own (from the go-between only): shown under that ID, the
+#     toast cleaned (no document type or entities, known elements only, no picture, sound or address it
+#     names); reserved and system IDs not used; input values go back to the go-between.
+# Mutants (environment): SG_MUTANT_NOTIFY_APP_IGNORED, SG_MUTANT_NOTIFY_POSTER_IGNORED, SG_MUTANT_NOTIFY_NO_APPID, SG_MUTANT_NOTIFY_NO_ACTIONS, SG_MUTANT_NOTIFY_NO_LAUNCHER.
 # Its sockets are a private bus's: run it in a network namespace of its own (the Makefile does,
 # through SG_NETNS when given).
 set -u
@@ -94,7 +97,11 @@ N 'gate-tool' 0 '' 'Brief' 'gone soon' "[]" "{'transient': <true>}" 'int32 -1' >
 sleep 0.5
 # posted as a file (per-process views): the go-between sg-notify-files says which program posted
 N 'not-the-go-between' 0 '' 'Claimed' 'by a hint' "[]" "{'x-sg-poster-exe': <'/usr/bin/gate-mail'>}" 'int32 -1' > "$T/n5"
-python3 "$T/sg-notify-files" > "$T/n6" 2>&1
+python3 "$T/sg-notify-files" "$T/gb.ready" > "$T/n6" 2>&1 & GB=\$!
+i=0; while [ ! -s "$T/gb.ready" ] && [ \$i -lt 50 ]; do sleep 0.1; i=\$((i + 1)); done
+printf 'INPUT 7\treply\tsee you at five\nACT 7\tsend\n' > "$T/inj"
+N 'not-the-go-between' 0 '' 'Claimed app' 'by a hint' "[]" "{'x-sg-app': <'org.gate.Mail'>, 'x-sg-toast': <'<toast><visual><binding><text>forged</text></binding></visual></toast>'>}" 'int32 -1' > "$T/n7"
+wait \$GB
 sleep 0.5
 printf 'EXPIRED 4\n' > "$T/inj"; sleep 1
 E() { gdbus emit --session -o /com/canonical/unity/launcherentry/1 -s com.canonical.Unity.LauncherEntry.Update "\$@"; }
@@ -113,13 +120,34 @@ cat > "$T/bus.conf" <<'EOF'
 </busconfig>
 EOF
 cat > "$T/sg-notify-files" <<'PYEOF'
+import sys
 import gi
 gi.require_version('Gio', '2.0')
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-print(bus.call_sync('org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
-      GLib.Variant('(susssasa{sv}i)', ('gate-mail', 0, '', 'Posted as a file', 'by gate-mail', [], {'x-sg-poster-exe': GLib.Variant('s', '/usr/bin/gate-mail')}, -1)),
-      GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 5000, None))
+N = 'org.freedesktop.Notifications'
+def notify(name, title, body, hints):
+    return bus.call_sync(N, '/org/freedesktop/Notifications', N, 'Notify',
+        GLib.Variant('(susssasa{sv}i)', (name, 0, '', title, body, [], {k: GLib.Variant('s', v) for k, v in hints.items()}, -1)),
+        GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 5000, None)[0]
+print(notify('gate-mail', 'Posted as a file', 'by gate-mail', {'x-sg-poster-exe': '/usr/bin/gate-mail'}))
+TOAST = ('<toast launch="open"><visual><binding template="ToastGeneric"><text>Own toast</text><text>with &amp; parts</text>'
+         '<image src="file:///etc/passwd"/><evil onload="x">gone</evil></binding></visual>'
+         '<actions><input id="reply" type="text"/><action content="Send" arguments="send" imageUri="http://x/y.png"/></actions>'
+         '<audio src="ms-winsoundevent:x"/></toast>')
+print(notify('wine-prog', 'Own toast', 'plain body', {'x-sg-app': 'org.gate.Mail', 'x-sg-toast': TOAST}))
+print(notify('wine-prog', 'Unregistered', 'b', {'x-sg-poster-exe': 'C:/apps/wine-prog.exe', 'x-sg-app': 'Contoso.Program', 'x-sg-toast': TOAST.replace('Own toast', 'Unregistered')}))
+print(notify('wine-prog', 'Reserved', 'b', {'x-sg-poster-exe': 'C:/apps/wine-prog.exe', 'x-sg-app': 'Administrator program'}))
+print(notify('wine-prog', 'Ours', 'b', {'x-sg-poster-exe': 'C:/apps/wine-prog.exe', 'x-sg-app': 'SG.Shell'}))
+print(notify('wine-prog', 'Entity', 'kept body', {'x-sg-app': 'org.gate.Mail', 'x-sg-toast': '<!DOCTYPE t [<!ENTITY x SYSTEM "file:///etc/passwd">]><toast><visual><binding><text>&x;</text></binding></visual></toast>'}))
+got = []
+bus.signal_subscribe(N, 'page.freesoft.StainedGlass.Notifications', 'Input', None, None, Gio.DBusSignalFlags.NONE,
+                     lambda c, snd, p, i, sig, params: got.append(params.unpack()))
+loop = GLib.MainLoop()
+GLib.timeout_add(3000, loop.quit)
+open(sys.argv[1], 'w').write('ready')
+loop.run()
+print('inputs', got)
 PYEOF
 timeout -s KILL 60 dbus-run-session --config-file="$T/bus.conf" -- sh "$T/inner.sh"
 sed 's/^/      /' "$T/host.in" 2>/dev/null; sed 's/^/      sig: /' "$T/signals" 2>/dev/null
@@ -136,6 +164,17 @@ case "$L1" in *'<image placement="appLogoOverride" src="file:///C:/cache%20dir/1
 grep -qx 'ActionInvoked 1 reply' "$T/signals" && grep -qx 'NotificationClosed 1 2' "$T/signals" && pass "a button clicked: ActionInvoked, then NotificationClosed (2)" || fail "signals after the click: $(tr '\n' '|' < "$T/signals" 2>/dev/null)"
 case "$(grep "<text>Posted as a file</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxApp.org.gate.Mail	Gate Mail	"*) pass "posted as a file: shown as the program the go-between names (its Start entry), not as the go-between" ;; *) fail "posted as a file: $(grep "Posted as a file" "$T/host.in")" ;; esac
 case "$(grep "<text>Claimed</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.not-the-go-between	"*) pass "...and that word is taken from the go-between only: another sender's hint is not" ;; *) fail "a poster hint from any sender: $(grep "Claimed" "$T/host.in")" ;; esac
+own=$(grep "<text>Own toast</text>" "$T/host.in")
+case "$own" in "SHOW "*"	SG.LinuxApp.org.gate.Mail	Gate Mail	<toast launch=\"open\">"*"<text>with &amp; parts</text>"*) pass "a toast of the program's own, with its application ID: shown as given, under that Start entry" ;; *) fail "own toast: $own" ;; esac
+case "$own" in *passwd*|*evil*|*gone*|*imageUri*|*audio*|*http:*) fail "something of the toast that must not pass did: $own" ;; *) pass "...without the picture it named by path, the unknown element and what was in it, the sound, the remote address" ;; esac
+case "$own" in *'<input id="reply" type="text"/>'*'<action content="Send" arguments="send"/>'*) pass "...with its input field and its button" ;; *) fail "input and action: $own" ;; esac
+case "$(grep "<text>Unregistered</text>" "$T/host.in")" in "SHOW "*"	Contoso.Program	wine-prog	"*) pass "an application ID that no Start entry has: sent as the ID, with the name already found for the program" ;; *) fail "unregistered: $(grep Unregistered "$T/host.in")" ;; esac
+case "$(grep "<text>Reserved</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.wine-prog	wine-prog	"*) pass "an application ID that reads as the administrator mark is not used" ;; *) fail "reserved app: $(grep Reserved "$T/host.in")" ;; esac
+case "$(grep "<text>Ours</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.wine-prog	wine-prog	"*) pass "...nor one of this system's own IDs (SG.*)" ;; *) fail "SG.* app: $(grep Ours "$T/host.in")" ;; esac
+ent=$(grep "<text>Entity</text>" "$T/host.in")
+case "$ent" in *root:*|*ENTITY*|*DOCTYPE*) fail "an entity of the toast's own got through: $ent" ;; *"<text>kept body</text>"*) pass "a toast with a document type or entities of its own is not used: the notification is shown from its title and body" ;; *) fail "entity toast: $ent" ;; esac
+case "$(grep "<text>Claimed app</text>" "$T/host.in")" in "SHOW "*"	SG.LinuxNotify.not-the-go-between	"*"<text>by a hint</text>"*) pass "application ID and toast from any other sender are not taken" ;; *) fail "app/toast from any sender: $(grep 'Claimed app' "$T/host.in")" ;; esac
+grep -q "inputs \[(7, 'reply', 'see you at five')\]" "$T/n6" && pass "what the person typed in the toast (the host's INPUT line) goes to the go-between that posted it" || fail "input: $(tail -1 "$T/n6")"
 case "$(line 2)" in "SHOW 2	SG.LinuxNotify.gate-tool	gate-tool	"*) pass "a program with no .desktop file: SG.LinuxNotify.<its name>" ;; *) fail "second: $(line 2)" ;; esac
 grep -qx 'HIDE 2' "$T/host.in" && grep -qx 'NotificationClosed 2 3' "$T/signals" && pass "CloseNotification: hidden, NotificationClosed (3)" || fail "close: $(grep HIDE "$T/host.in")"
 grep -q '(uint32 3,)' "$T/n3b" && [ "$(grep -c '^SHOW 3	' "$T/host.in")" = 2 ] && pass "replaces_id: the same number, shown again" || fail "replace: $(cat "$T/n3b")"

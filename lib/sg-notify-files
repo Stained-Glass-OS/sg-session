@@ -33,12 +33,17 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 LOG = os.environ.get('SG_NOTIFY_FILES_LOG')
 NAME, PATH = 'org.freedesktop.Notifications', '/org/freedesktop/Notifications'
+OWN = 'page.freesoft.StainedGlass.Notifications'   # the notification service's own signal: Input(id, name, value)
 
 
 def log(msg):
     if LOG:
         with open(LOG, 'a', encoding='utf-8') as f:
             f.write(msg + '\n')
+
+
+def esc(s):
+    return s.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t')
 
 
 def unescape(s):
@@ -70,6 +75,7 @@ def shown_name(name):
 class Files:
     def __init__(self, server, socket):
         self.proc = subprocess.Popen([server, socket], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.icons = socket + '.icons'   # where the server puts pictures for the host
         self.bus = None
         self.nid = {}    # (key, id) -> the service's number
         self.back = {}   # the service's number -> (key, id)
@@ -81,6 +87,7 @@ class Files:
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             for sig in ('ActionInvoked', 'NotificationClosed'):
                 self.bus.signal_subscribe(NAME, NAME, sig, PATH, None, Gio.DBusSignalFlags.NONE, self.signal)
+            self.bus.signal_subscribe(NAME, OWN, 'Input', PATH, None, Gio.DBusSignalFlags.NONE, self.signal)
         return self.bus
 
     def call(self, method, args, reply=None):
@@ -101,7 +108,10 @@ class Files:
         ident = self.back.get(params[0])
         if not ident:
             return
-        if sig == 'ActionInvoked':
+        if sig == 'Input':
+            # what the person typed or chose, for the poster alone (the server gives it to nobody else)
+            self.to_server('input\t%s\t%s\t%s\t%s' % (ident[0], ident[1], esc(params[1])[:64], esc(params[2][:256])))
+        elif sig == 'ActionInvoked':
             self.to_server('action\t%s\t%s\t%s' % (ident[0], ident[1], params[1].replace('\t', ' ')[:60]))
         else:
             # 1 expired, 2 dismissed by the person, 3 closed by a call (ours: the server knows)
@@ -110,7 +120,7 @@ class Files:
             self.back.pop(params[0], None)
             self.nid.pop(ident, None)
 
-    def show(self, key, ident, admin, urgency, title, body, actions):
+    def show(self, key, ident, admin, urgency, title, body, actions, app='', toast='', icon=''):
         exe = key.split(':', 1)[-1].split('\0')[0].replace('\\', '/')
         name = shown_name(os.path.basename(exe))
         acts = []
@@ -118,11 +128,20 @@ class Files:
             if '\t' in a:
                 acts += a.split('\t', 1)
         hints = {'urgency': GLib.Variant('y', {'low': 0, 'critical': 2}.get(urgency, 1))}
-        if key.startswith('linux:'):
-            # which program posted, by the file server's finding: the notification service shows it
-            # under that program's name and icon (its Start entry), not under this go-between's
+        # which program posted, by the file server's finding (a Linux program's executable, a Windows
+        # program's image): the notification service shows it under that program, never under this
+        # go-between's own interpreter
+        if exe:
             hints['x-sg-poster-exe'] = GLib.Variant('s', exe)
-        r = self.call('Notify', GLib.Variant('(susssasa{sv}i)', (name, self.nid.get((key, ident), 0), '', title, body, acts, hints, -1)),
+        # a program's own application ID and toast (its own word, as a desktop-entry hint is), and
+        # its picture: only as the file the SERVER wrote, in the server's own directory
+        if app:
+            hints['x-sg-app'] = GLib.Variant('s', app)
+        if toast:
+            hints['x-sg-toast'] = GLib.Variant('s', toast)
+        if not (icon and os.path.dirname(icon) == self.icons and os.path.isfile(icon)):
+            icon = ''
+        r = self.call('Notify', GLib.Variant('(susssasa{sv}i)', (name, self.nid.get((key, ident), 0), icon, title, body, acts, hints, -1)),
                       GLib.VariantType('(u)'))
         if r is not None:
             self.nid[(key, ident)] = r[0]
@@ -137,7 +156,8 @@ class Files:
             # at all (none can come: the server's socket for other accounts is off).
             log('DROPPED an administrator program\'s notification: no way to draw its mark yet')
         elif f[0] == 'post' and len(f) >= 8:
-            self.show(f[1], f[2], f[3] == 'admin=1', f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]))
+            more = [unescape(x) for x in f[8:11]] + ['', '', '']
+            self.show(f[1], f[2], f[3] == 'admin=1', f[4], unescape(f[5]), unescape(f[6]), unescape(f[7]), more[0], more[1], more[2])
         elif f[0] == 'update' and len(f) >= 5 and (f[1], f[2]) in self.nid:
             self.show(f[1], f[2], False, 'normal', unescape(f[3]), unescape(f[4]), '')
         elif f[0] == 'close' and len(f) >= 4:

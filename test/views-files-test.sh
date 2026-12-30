@@ -66,6 +66,15 @@ def call(con, sender, path, iface, method, params, inv):
         count[0] += 1
         n = count[0]
         log.write('Notify %d app=%s title=%s body=%s\n' % (n, params[0], params[3], params[4])); log.flush()
+        h = params[6]
+        if 'x-sg-app' in h or 'x-sg-toast' in h:
+            log.write('Hints %d app-id=%s toast=%s icon=%s poster=%s\n' % (n, h.get('x-sg-app', ''), h.get('x-sg-toast', '')[:40], params[2], h.get('x-sg-poster-exe', ''))); log.flush()
+        if 'ask me' in params[3]:
+            def answer():
+                con.emit_signal(sender, path, 'page.freesoft.StainedGlass.Notifications', 'Input', GLib.Variant('(uss)', (n, 'reply', 'typed by the person')))
+                con.emit_signal(None, path, iface, 'ActionInvoked', GLib.Variant('(us)', (n, 'send')))
+                return False
+            GLib.timeout_add(400, answer)
         inv.return_value(GLib.Variant('(u)', (n,)))
         if 'dismiss me' in params[3]:
             GLib.timeout_add(300, lambda: con.emit_signal(None, path, iface, 'NotificationClosed', GLib.Variant('(uu)', (n, 2))) and False)
@@ -101,7 +110,7 @@ sg-ns windows true      # the view is built BEFORE the servers are up, as the tr
 unset WAYLAND_DISPLAY; SG_SESSION_ENV=\$T/session.env; export SG_SESSION_ENV; : > \$T/session.env   # ...and before the compositor is
 sg_views_file_servers
 echo "WAYLAND_DISPLAY=wayland-test" > \$T/session.env; sleep 3    # the compositor came up: the session's environment file says so
-is "notify settings" "\$(ls \$T/run/sg/srv-41 | tr '\n' ' ' | sed 's/ \$//')" "with views on: the two servers' sockets, in this login's directory (srv-<login>)"
+is "notify settings" "\$(ls \$T/run/sg/srv-41 | grep -v "\.icons\$" | tr '\n' ' ' | sed 's/ \$//')" "with views on: the two servers' sockets, in this login's directory (srv-<login>)"
 is "\$T/run/sg/srv-41" "\${SG_NS_SRV:-}" "...which SG_NS_SRV names"
 is "700" "\$(stat -c %a \$T/run/sg/srv-41)" "...in a directory of the user's alone"
 is "1 ABCDEF" "\$(sg-ns windows sh -c "cat \$T/m/settings/look/dark \$T/m/settings/look/accent" 2>&1 | tr '\n' ' ' | sed 's/ \$//')" "the look is served in the view that was built before the servers came up (it was looked over)"
@@ -130,6 +139,29 @@ sg-ns windows "\$T/Administrator program" -c "printf 'Trust me\n' > \$T/m/notify
 n=0; while ! grep -q "title=Trust me" \$T/service.log 2>/dev/null && [ \$n -lt 50 ]; do sleep 0.1; n=\$((n + 1)); done
 grep -q "app=Program title=Trust me" \$T/service.log && ok "a program whose file is named 'Administrator program' is shown as 'Program', not under that name" || bad "reserved name: \$(grep 'Trust me' \$T/service.log)"
 grep -i "app=admin" \$T/service.log > /dev/null && bad "something was shown under an administrator's name: \$(grep -i 'app=admin' \$T/service.log)" || ok "nothing at all is shown under an administrator's name (the socket for other accounts is off)"
+# a notification with an application ID, a toast and a picture of its own; what the person types comes back
+cat > \$T/own.py <<'PY'
+import os, sys, time
+m = sys.argv[1]
+os.mkdir(m + '/post/o')
+for name, data in (('title', b'ask me'), ('body', b'something'), ('app', b'Gate.Own.App'),
+                   ('toast', b'<toast><visual><binding template="ToastGeneric"><text>ask me</text></binding></visual></toast>'),
+                   ('icon', b'\x89PNG\r\n\x1a\n-bytes-')):
+    open(m + '/post/o/' + name, 'wb').write(data)
+before = set(os.listdir(m))
+open(m + '/ctl', 'w').write('commit o\n')
+i = (set(os.listdir(m)) - before).pop()
+fd = os.open(m + '/' + i + '/event', os.O_RDONLY)
+got = b''
+end = time.time() + 6
+while time.time() < end and b'action' not in got:
+    got += os.read(fd, 4096)
+print(got.decode().strip().replace('\n', '|'))
+PY
+is "input reply typed by the person|action send" "\$(sg-ns windows python3 \$T/own.py \$T/m/notify 2>&1)" "what the person typed into the notification, then the action, reach the program that posted it"
+h=\$(grep '^Hints ' \$T/service.log | tail -1)
+case "\$h" in *"app-id=Gate.Own.App toast=<toast><visual>"*) ok "the application ID and the toast the program gave go to the notification service" ;; *) bad "hints: \$h" ;; esac
+case "\$h" in *"icon=\$SG_NS_SRV/notify.icons/"*".png poster="*) ok "...and its picture as the file the server wrote (in the server's own directory)" ;; *) bad "icon: \$h" ;; esac
 # a second login of the same person: its own servers and names; the first's stay when the second's end
 first=\$SG_NS_SRV
 ( XDG_SESSION_ID=42; export XDG_SESSION_ID; sg_views_file_servers; echo "\$SG_NS_SRV" > \$T/second; sleep 1
@@ -151,4 +183,4 @@ cat "$T/out"
 [ $rc = 0 ] || echo "FAIL  the run ended $rc"
 f=$(grep -c '^FAIL' "$T/out"); p=$(grep -c '^PASS' "$T/out")
 echo "$p passed, $f failed"
-[ "$f" = 0 ] && [ $rc = 0 ] && [ "$p" -ge 19 ]
+[ "$f" = 0 ] && [ $rc = 0 ] && [ "$p" -ge 22 ]
