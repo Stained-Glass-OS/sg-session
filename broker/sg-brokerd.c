@@ -38,6 +38,8 @@
 #include <sys/random.h>
 #include <sys/wait.h>
 #include <syslog.h>
+
+#include "sg-display-set.h"
 #include "sg-describe.h"
 #include "sg-imagepath.h"
 
@@ -215,9 +217,11 @@ static int monitor_polkit(uint32_t agent_uid, uint32_t identity_uid, const char 
 /* the session of uid's own display, when it has one (sg-session.env) */
 static void session_display_env(uid_t uid)
 {
-    char path[128], line[512];
+    char path[128], line[512], set[SG_DISPLAY_SET_LEN];
+    int separate = 0;
     FILE *f;
 
+    sg_display_set_name(uid, set);
     snprintf(path, sizeof(path), "/run/user/%u", (unsigned)uid);
     if (access(path, X_OK) == 0) setenv("XDG_RUNTIME_DIR", path, 1);
     snprintf(path, sizeof(path), "/run/user/%u/sg-session.env", (unsigned)uid);
@@ -230,8 +234,17 @@ static void session_display_env(uid_t uid)
         if (*v == '\'' || *v == '"') { size_t n = strlen(v); v++; if (n >= 2) v[n - 2] = 0; }
         if (!strcmp(line, "DISPLAY") || !strcmp(line, "WAYLAND_DISPLAY") || !strcmp(line, "XDG_RUNTIME_DIR"))
             setenv(line, v, 1);
+        /* a separate Remote Desktop session: said by the one name that is right for this uid, else not at all */
+#ifndef SG_MUTANT_DISPLAY_SET_FROM_FILE
+        if (!strcmp(line, "SG_DISPLAY_SET") && !strcmp(v, set)) separate = 1;
+#else
+        if (!strcmp(line, "SG_DISPLAY_SET")) setenv(line, v, 1);
+#endif
     }
     fclose(f);
+#ifndef SG_MUTANT_DISPLAY_SET_FROM_FILE
+    sg_display_set_env(uid, separate);
+#endif
 }
 
 static int monitor_spawn(uint32_t uid, char *blob, uint32_t len)

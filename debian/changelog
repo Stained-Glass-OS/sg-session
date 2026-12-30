@@ -1,3 +1,19 @@
+sg-session (0.1.0-367) unstable; urgency=medium
+
+  * The programs of the person at the computer keep their own screen's size while somebody else is
+    signed in by Remote Desktop (ledger i1883): they were told 800x600 on a 1280x800 screen. Wine
+    keeps one record of the displays for the machine; a separate Remote Desktop session (a PC where
+    several people have accounts) now has its own, as the lock screen and the consent prompt have
+    (SG_DISPLAY_SET, wine-sg 8920). Its name is made from the uid number; the programs the broker
+    starts in such a session and administrator programs get it too, made from the uid there again
+    (broker/sg-display-set.h), never from what a program or a file says. Deleted when the session
+    ends and before one starts. The console's session, and one Remote Desktop takes over, use the
+    machine's record as before.
+  * Gate: test/display-set-test.sh; mutants SG_MUTANT_DISPLAY_SET_SHARED, _DISPLAY_SET_FROM_FILE,
+    SG_MUTANT_ELEVATED_NO_DISPLAY_SET.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 29 Dec 2026 14:28:04 -0800
+
 sg-session (0.1.0-366) unstable; urgency=medium
 
   * One person has one session, as on Windows (ledger i1881). After a Remote Desktop login, signing in

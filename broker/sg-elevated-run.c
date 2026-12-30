@@ -76,6 +76,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include "sg-display-set.h"
+
 static void logmsg(const char *fmt, ...)
 {
     va_list ap;
@@ -569,6 +571,10 @@ int main(int argc, char **argv)
     setenv("DISPLAY", dpy, 1);
     setenv("XAUTHORITY", cookie, 1);
     unsetenv("WAYLAND_DISPLAY");
+    /* ... and, for a separate Remote Desktop session, that session's record of the displays */
+#ifndef SG_MUTANT_ELEVATED_NO_DISPLAY_SET
+    sg_display_set_env((uid_t)uid_arg, sg_control_is_separate(control, (uid_t)uid_arg));
+#endif
     /* Wine: a desktop of this display's own, so the desktop process Wine
      * starts for it runs on this display and ends with it. */
     setenv("SG_WINSTATION", desk, 1);

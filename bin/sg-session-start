@@ -93,6 +93,12 @@ if [ "${SG_REMOTE:-0}" = 1 ]; then
     WLR_LIBINPUT_NO_DEVICES=1
     WLR_RENDERER=pixman
     export WLR_BACKENDS WLR_LIBINPUT_NO_DEVICES WLR_RENDERER SG_SEAT_DIR
+    # its screen is not the console's: a record of the displays of its own (sg-common.sh)
+    if [ -z "${SG_MUTANT_DISPLAY_SET_SHARED:-}" ]; then
+        SG_DISPLAY_SET=$(sg_display_set_name "$(id -u)")
+        SG_DISPLAY_SERVER=$SG_DISPLAY_SET
+        export SG_DISPLAY_SET SG_DISPLAY_SERVER
+    fi
     case "${SG_OUTPUT_SIZE:-}" in
         [0-9]*x[0-9]*) GEOM="$SG_OUTPUT_SIZE"; export SG_OUTPUT_SIZE ;;
     esac

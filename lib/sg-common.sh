@@ -329,6 +329,34 @@ sg_one_session() {
     return 0
 }
 
+# A separate Remote Desktop session (sg-session-start with SG_REMOTE=1: a PC
+# where several people have accounts) has a record of the displays of its own
+# in Wine (ledger i1883; wine-sg 8920). Wine keeps one for the machine, and the
+# programs of the person at the computer were told the size of the other's
+# Remote Desktop session. Its name is "r" and the uid number in base 36, as in
+# broker/sg-display-set.h: at most eight characters, no two people's alike.
+sg_display_set_name() {   # UID
+    _dn=$1 _do=
+    while :; do
+        _dd=$((_dn % 36)) _dn=$((_dn / 36))
+        _do=$(echo 0123456789abcdefghijklmnopqrstuvwxyz | cut -c$((_dd + 1)))$_do
+        [ "$_dn" -gt 0 ] || break
+    done
+    echo "r$_do"
+}
+# The record of such a session, gone: at its end, and at its start, as the last
+# one's may be there yet (a power cut), at another size. Its Map key: Wine takes
+# a record for one by the mark there (sg_display_set_stale), and without it
+# empties the rest and writes all of it again; reg.exe cannot delete the rest,
+# which has links to keys it deleted before. By a program that has the same set:
+# one without would read, and could write, the machine's. The mark goes last: the
+# program that deletes the other key writes it again as it starts.
+sg_display_set_forget() {
+    [ -n "${SG_DISPLAY_SET:-}" ] || return 0
+    wine reg delete "HKCU\\Software\\Wine\\WorkArea\\$SG_DISPLAY_SET" /f >/dev/null 2>&1 || true
+    wine reg delete "HKLM\\System\\CurrentControlSet\\Control\\GraphicsDrivers\\SgSets\\$SG_DISPLAY_SET\\Map" /f >/dev/null 2>&1 || true
+}
+
 # Where this user's live session publishes its display (multi-user debt D9).
 # Per user: /run/user/<uid> is the user's own 0700 runtime directory, so a second
 # concurrent session neither overwrites nor reads another's. Where there is none

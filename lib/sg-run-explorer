@@ -106,6 +106,8 @@ WINEPREFIX=$WINEPREFIX
 SG_DISPLAY_PATH=${SG_DISPLAY_PATH:-x11}
 SG_DESKTOP_GEOMETRY=$GEOM
 ENV
+# (for the programs the broker starts in this session)
+[ -z "${SG_DISPLAY_SET:-}" ] || echo "SG_DISPLAY_SET=$SG_DISPLAY_SET" >> "$(sg_session_env)"
 
 # The shell is the interactive session and must be on WinSta0. Unset rather
 # than assume: this process may have inherited session 0's station from a
@@ -152,6 +154,8 @@ reg_set 'HKCU\Software\Wine\Explorer\Desktops' shell "$GEOM"
 # desktop came up on one and the sign-in screen stayed on the other (David
 # 2026-11-12). GEOM is then all of them; the scale goes by the primary one.
 reg_set 'HKCU\Software\Wine\Explorer' HostMonitors Y
+# a separate Remote Desktop session begins with no record of the displays
+sg_display_set_forget
 
 # The display scale: the recommended one for this screen unless the user
 # picked one (sg-common.sh sg_auto_scale; David 2026-10-05, a Surface Pro 7
@@ -430,4 +434,6 @@ _rc=0
 sg_supervise_shell "$GEOM" || _rc=$?
 # the session's end: what is left of it ends too, as on Windows (i1292)
 sg_end_session_processes
+# after them: any of its programs that still ran would write the record again
+sg_display_set_forget
 exit "$_rc"
