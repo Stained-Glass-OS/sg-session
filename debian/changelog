@@ -1,3 +1,15 @@
+sg-session (0.1.0-368~exp4) trixie-views; urgency=medium
+
+  * EXPERIMENTAL SUITE (trixie-views) ONLY: Windows programs' toasts
+    through the notification files (wine-sg 7916) are asked of Wine
+    (SG_WINE_TOAST_FILES=1 in the session's environment) only when the
+    notification file server is there and the person switched it on:
+        touch ~/.config/stained-glass/wine-toast-files
+    and sign in again. Off unless they did; a value the session was
+    started with is never passed on.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 02 Jan 2027 11:00:00 -0700
+
 sg-session (0.1.0-368~exp3) trixie-views; urgency=medium
 
   * EXPERIMENTAL SUITE (trixie-views) ONLY: sg-notify-bridge, a toast

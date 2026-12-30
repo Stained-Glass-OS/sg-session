@@ -170,6 +170,20 @@ is "\$T/run/sg/srv-42" "\$(cat \$T/second)" "a second login has a directory of i
 sleep 1
 [ -S "\$first/notify" ] && [ -S "\$first/settings" ] && ok "...and when it ends the first login's sockets are still there" || bad "the first login's sockets went with the second's: \$(ls \$first 2>&1)"
 is "0 112233" "\$(sg-ns windows sh -c "cat \$T/m/settings/look/dark \$T/m/settings/look/accent" 2>&1 | tr '\n' ' ' | sed 's/ \$//')" "...and its files still answer"
+# Windows programs' toasts through the files (wine-sg 7916) are asked of Wine by SG_WINE_TOAST_FILES=1: the
+# session says so only when the notification server is there AND the person switched it on (a file of theirs);
+# whatever the session was started with is not passed on. (Each in a login of its own, as the second one above.)
+tf() { # LOGIN-ID [VAR=VALUE...]: what the session would say, in a login with these in its environment
+    ( XDG_SESSION_ID=\$1; export XDG_SESSION_ID; shift; for kv in "\$@"; do export "\$kv"; done
+      sg_views_file_servers > /dev/null 2>&1; echo "\${SG_WINE_TOAST_FILES:-unset}" > \$T/tf.out; sleep 0.5
+      for p in \$(pgrep -f "\$T/run/sg/srv-\$XDG_SESSION_ID/|\$T/run/sg/settings-\$XDG_SESSION_ID"); do kill \$p 2>/dev/null; done ) > /dev/null 2>&1
+    cat \$T/tf.out; }
+mkdir -p \$T/cfg-on/stained-glass \$T/cfg-off; : > \$T/cfg-on/stained-glass/wine-toast-files
+is "unset" "\$(tf 51 XDG_CONFIG_HOME=\$T/cfg-off)" "Windows programs' toasts through the files: not asked for unless the person switched it on"
+is "unset" "\$(tf 52 XDG_CONFIG_HOME=\$T/cfg-off SG_WINE_TOAST_FILES=1)" "...also when the session was started with the variable set: it is not passed on"
+is "unset" "\$(tf 53 XDG_CONFIG_HOME=\$T/cfg-off SG_WINE_TOAST_FILES=/tmp)" "...nor a directory in it"
+is "1" "\$(tf 54 XDG_CONFIG_HOME=\$T/cfg-on)" "switched on (touch ~/.config/stained-glass/wine-toast-files) and the notification server there: SG_WINE_TOAST_FILES=1"
+is "unset" "\$(SG_NS_SOCKET= tf 55 XDG_CONFIG_HOME=\$T/cfg-on SG_WINE_TOAST_FILES=1)" "switched on, and no file servers (views off): not asked for"
 # a server that dies is started again; one that keeps dying is given up, with a line
 kill \$(pgrep -f "^\$T/libexec/sg-notifyd \$first/notify") 2>/dev/null || true; sleep 4
 [ -S "\$first/notify" ] && pgrep -f "^\$T/libexec/sg-notifyd \$first/notify" > /dev/null && ok "the notification server, killed, is started again" || bad "not started again"
@@ -183,4 +197,4 @@ cat "$T/out"
 [ $rc = 0 ] || echo "FAIL  the run ended $rc"
 f=$(grep -c '^FAIL' "$T/out"); p=$(grep -c '^PASS' "$T/out")
 echo "$p passed, $f failed"
-[ "$f" = 0 ] && [ $rc = 0 ] && [ "$p" -ge 22 ]
+[ "$f" = 0 ] && [ $rc = 0 ] && [ "$p" -ge 27 ]

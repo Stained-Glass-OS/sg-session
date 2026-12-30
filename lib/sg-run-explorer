@@ -112,6 +112,7 @@ ENV
 # session from outside it. Only when the session has one.
 [ -n "${SG_NS_SOCKET:-}" ] && echo "SG_NS_SOCKET=$SG_NS_SOCKET" >> "$(sg_session_env)"
 [ -n "${SG_NS_SRV:-}" ] && echo "SG_NS_SRV=$SG_NS_SRV" >> "$(sg_session_env)"
+[ "${SG_WINE_TOAST_FILES:-}" = 1 ] && [ -n "${SG_NS_SRV:-}" ] && echo "SG_WINE_TOAST_FILES=1" >> "$(sg_session_env)"
 
 # The shell is the interactive session and must be on WinSta0. Unset rather
 # than assume: this process may have inherited session 0's station from a

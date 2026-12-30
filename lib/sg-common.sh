@@ -2270,7 +2270,7 @@ sg_views_settings_feed() {
 # ones built by the trial start get the mounts. Nothing here can fail a
 # sign-in: without the servers a view has no such files, and says nothing.
 sg_views_file_servers() {
-    unset SG_NS_SRV
+    unset SG_NS_SRV SG_WINE_TOAST_FILES
     [ -n "${SG_NS_SOCKET:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] || return 0
     _sg_fs="${SG_NS_LIBEXEC:-/usr/libexec/sg-ns}"
     [ -x "$_sg_fs/sg-settingsd" ] || [ -x "$_sg_fs/sg-notifyd" ] || return 0
@@ -2311,6 +2311,19 @@ sg_views_file_servers() {
     done
     SG_NS_SRV="$_sg_srv"
     export SG_NS_SRV
+    # Windows programs' toasts through the notification files (wine-sg 7916: Wine posts a program's toast
+    # there when SG_WINE_TOAST_FILES=1 is in its environment). Said to the session's programs only when the
+    # notification server answers on its socket AND the person has switched it on; off unless they did:
+    #     touch ~/.config/stained-glass/wine-toast-files        (and sign in again; rm to switch off)
+    # Whatever the session was started with is not passed on (unset above): the variable is this
+    # function's to set, from these two facts.
+    if [ -S "$_sg_srv/notify" ] && [ -e "${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/stained-glass/wine-toast-files" ] &&
+       [ -z "${SG_MUTANT_VIEWS_TOAST_FILES_NEVER:-}" ]; then
+        SG_WINE_TOAST_FILES=1
+        export SG_WINE_TOAST_FILES
+        sg_log "views: Windows programs' notifications go through the notification files (switched on by ~/.config/stained-glass/wine-toast-files)"
+    fi
+    [ -n "${SG_MUTANT_VIEWS_TOAST_FILES_ALWAYS:-}" ] && { SG_WINE_TOAST_FILES=1; export SG_WINE_TOAST_FILES; }
     [ -n "${SG_MUTANT_VIEWS_NO_LOOK_OVER:-}" ] && return 0
     for _sg_v in windows linux; do
         timeout -s KILL 10 sg-ns -r "$_sg_v" >/dev/null 2>&1 || true
