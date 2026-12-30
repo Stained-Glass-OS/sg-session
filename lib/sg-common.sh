@@ -2321,7 +2321,9 @@ sg_views_file_servers() {
        [ -z "${SG_MUTANT_VIEWS_TOAST_FILES_NEVER:-}" ]; then
         SG_WINE_TOAST_FILES=1
         export SG_WINE_TOAST_FILES
+        # (in the journal too, as the views line above: a tester's way to see the switch took)
         sg_log "views: Windows programs' notifications go through the notification files (switched on by ~/.config/stained-glass/wine-toast-files)"
+        sg_journal_wanted && { echo "views: Windows programs' notifications go through the notification files (switched on by ~/.config/stained-glass/wine-toast-files)" | logger -t sg-session -p user.notice 2>/dev/null || true; }
     fi
     [ -n "${SG_MUTANT_VIEWS_TOAST_FILES_ALWAYS:-}" ] && { SG_WINE_TOAST_FILES=1; export SG_WINE_TOAST_FILES; }
     [ -n "${SG_MUTANT_VIEWS_NO_LOOK_OVER:-}" ] && return 0
